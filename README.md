@@ -34,7 +34,7 @@
 
 ### iperf3 单流吞吐
 
-Mac 通过 5 GHz Wi-Fi 6（160 MHz）连接运行 0.9.0-beta 的 TYFZA1。每项单向传输 20 秒，取接收端平均速率最高的一次。
+Mac 通过 5 GHz Wi-Fi 6（160 MHz）连接运行 0.9.0-beta 的 TYFZA1。iperf3 的 TCP 和 UDP 均为**单流测速**，上行、下行各测 20 秒。
 
 | 协议 | 上行 · Mac → TYFZA1（Mbps） | 下行 · TYFZA1 → Mac（Mbps） |
 | :--- | ---: | ---: |
