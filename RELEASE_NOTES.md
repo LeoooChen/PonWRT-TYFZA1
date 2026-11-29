@@ -1,6 +1,6 @@
 ## v0.9.0-beta
 
-本版重点是 5 GHz Wi-Fi 6：在 160 MHz 频宽下，单流 TCP 上下行均约 **1.70 Gbps**，UDP 均约 **1.90 Gbps**。此外，LuCI 新增 MACVLAN 配置支持，IPTV 可使用运营商分配的多个组播通道。
+本版重点是 5 GHz Wi-Fi 6：在 160 MHz 频宽下，单流 20 秒实测 TCP 最高 **1766.2 Mbps**、UDP 最高 **1985.5 Mbps**。此外，LuCI 新增 MACVLAN 配置支持，IPTV 可使用运营商分配的多个组播通道。
 
 ### 新增功能
 
@@ -25,12 +25,12 @@
 
 #### iperf3 单流吞吐
 
-Mac 通过 5 GHz Wi-Fi 6（160 MHz）连接 TYFZA1。iperf3 的 TCP 和 UDP 均为**单流测速**，上行、下行各测 20 秒。
+Mac 通过 5 GHz Wi-Fi 6（160 MHz）连接 TYFZA1。iperf3 为**单流 20 秒测速**，取正式固件记录的最高接收端均值。
 
 | 协议 | 上行 · Mac → TYFZA1（Mbps） | 下行 · TYFZA1 → Mac（Mbps） |
 | :--- | ---: | ---: |
-| TCP | 1704.7 | 1697.9 |
-| UDP | 1901.8 | 1902.4 |
+| TCP | 1710.6 | 1766.2 |
+| UDP | 1920.5 | 1985.5 |
 
 #### LibreSpeed 测速
 
