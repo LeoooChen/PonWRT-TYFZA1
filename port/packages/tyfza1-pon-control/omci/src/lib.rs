@@ -310,8 +310,9 @@ fn paths_bytes(mib: &Mib) -> Result<Vec<u8>, i32> {
         weights.insert(owner, table);
     }
     let mut active_tconts = BTreeSet::new();
-    let mut bytes = Vec::with_capacity(12 + paths.len() * 50 + profiles.len() * 544 + 31 * 12);
-    bytes.extend_from_slice(&4u16.to_le_bytes());
+    let ranged = paths.iter().any(|p| p.multicast_range.is_some());
+    let mut bytes = Vec::with_capacity(12 + paths.len() * (if ranged { 58 } else { 50 }) + profiles.len() * 544 + 31 * 12);
+    bytes.extend_from_slice(&(if ranged { 5u16 } else { 4u16 }).to_le_bytes());
     bytes.extend_from_slice(&(paths.len() as u16).to_le_bytes());
     bytes.extend_from_slice(&(profiles.len() as u16).to_le_bytes());
     bytes.extend_from_slice(&[0; 6]);
@@ -337,7 +338,8 @@ fn paths_bytes(mib: &Mib) -> Result<Vec<u8>, i32> {
         bytes.extend_from_slice(&path.gem_id.to_le_bytes());
         bytes.extend_from_slice(&path.vlan_id.to_le_bytes());
         bytes.push(path.pbit_mask);
-        bytes.push(u8::from(path.multicast));
+        // V5 kind 2 keeps IPv6 on the primary multicast CTP while filtering IPv4.
+        bytes.push(if path.multicast_range.is_some_and(|r| r.primary) { 2 } else { u8::from(path.multicast) });
         bytes.push(queue);
         bytes.push(encrypted);
         bytes.extend_from_slice(&tcont.to_le_bytes());
@@ -351,6 +353,11 @@ fn paths_bytes(mib: &Mib) -> Result<Vec<u8>, i32> {
         bytes.push(path.unmarked_mode);
         bytes.push(path.default_priority);
         bytes.extend_from_slice(&path.mapper_dscp);
+        if ranged {
+            let (start, end) = path.multicast_range.map_or((0, 0), |r| (r.first, r.last));
+            bytes.extend_from_slice(&start.to_le_bytes());
+            bytes.extend_from_slice(&end.to_le_bytes());
+        }
     }
     for profile in profiles {
         bytes.extend_from_slice(&profile.entity_id.to_le_bytes());

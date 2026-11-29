@@ -22,6 +22,13 @@ pub struct VlanProfile {
     pub rows: Vec<[u8; 16]>,
 }
 
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub struct MulticastRange {
+    pub first: u32,
+    pub last: u32,
+    pub primary: bool,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct DataPathCandidate {
     pub alloc_id: u16,
@@ -32,6 +39,8 @@ pub struct DataPathCandidate {
     pub downstream_pbits: u8,
     /// A Class 281 GEM carries downstream multicast traffic.
     pub multicast: bool,
+    /// Class 281 IPv4 row. A primary GEM also retains IPv6 delivery.
+    pub multicast_range: Option<MulticastRange>,
     /// VEIP, UNI bridge port, ANI bridge port, mapper, and GEM IWTP, in wire order.
     pub vlan_profiles: [Option<u16>; 5],
     pub vlan_exclude: u8,

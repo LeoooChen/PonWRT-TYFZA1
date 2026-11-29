@@ -55,6 +55,8 @@ typedef uint8_t u8;typedef uint16_t u16,__be16;typedef uint32_t u32;typedef uint
 #define system_wq 0
 #define READ_ONCE(v) (v)
 #define time_after(a,b) ((long)((b)-(a))<0)
+struct rb_node {bool indexed;};struct rb_root {unsigned int count;};
+static void rb_erase(struct rb_node *n,struct rb_root *r){assert(n->indexed && r->count);n->indexed=false;r->count--;}
 struct list_head {struct list_head *next,*prev;};
 #define container_of(p,t,m) ((t *)((char *)(p)-offsetof(t,m)))
 #define list_for_each_entry(p,h,m) for(struct list_head *c=(h)->next;c!=(h) && ((p)=container_of(c,__typeof__(*(p)),m));c=c->next)
@@ -73,7 +75,7 @@ struct rtl_fe_port {struct net_device *netdev;unsigned int source,destination,ll
 struct work_struct {int unused;};struct delayed_work {struct work_struct work;unsigned int queued;};
 #define to_delayed_work(w) container_of(w,struct delayed_work,work)
 struct rtl_dq_io {int unused;};
-struct rtl_fe {struct list_head flows;struct rtl_fe_port *ports[2];struct net_device *itu_netdev;struct rtl_itu_paths *itu_paths;unsigned char ppp_protocol_ids[2];bool enabled;int lock;};
+struct rtl_fe {struct rb_root cookies;struct list_head flows;struct rtl_fe_port *ports[2];struct net_device *itu_netdev;struct rtl_itu_paths *itu_paths;unsigned char ppp_protocol_ids[2];bool enabled;int lock;};
 struct fe_bridge_packet {struct net *net;struct rtl9617c_bridge_frame input,output;unsigned int bridge,ingress,egress;u16 vid;};
 struct rtl_fe_bridge {struct rtl_fe *fe;struct delayed_work work;int pending_lock;unsigned int read,write;int epoch,flush;bool stopping;struct fe_bridge_packet pending[256];};
 static struct net_device *devices[128],*fdb_source,*fdb_destination;
@@ -133,15 +135,16 @@ static void br_fdb_refresh_offload(struct net_device *d,const u8 *mac,u16 vid,bo
 structs = '\n'.join(re.search(r'struct '+name+r' \{.*?\n\};',fe,re.S)[0] for name in ['rtl_fe_flow','rtl_fe_rule'])
 backend = r'''
 static struct rtl_fe_rule last;
+static void fe_index_flow(struct rtl_fe *fe,struct rtl_fe_flow *f){assert(!f->cookie_node.indexed);f->cookie_node.indexed=true;fe->cookies.count++;}
 static int fe_install(struct rtl_fe_port *port,struct rtl_fe_rule data,unsigned long cookie){
  if(!port->netdev->carrier || !data.output->netdev->carrier)return -EAGAIN;
  struct rtl_fe_flow *flow=calloc(1,sizeof(*flow));assert(flow);last=data;installed++;
  flow->input=port;flow->output=data.output;flow->bridge=true;flow->published=true;flow->installed=true;
  flow->cookie=cookie;flow->ethernet_protocol=data.ethernet_protocol;flow->ingress_session=data.pppoe_session;
  memcpy(flow->ethernet_source,data.source,6);memcpy(flow->destination,data.destination,6);
- list_add_tail(&flow->list,&port->fe->flows);return 0;
+ fe_index_flow(port->fe,flow);list_add_tail(&flow->list,&port->fe->flows);return 0;
 }
-static int fe_delete(struct rtl_fe *fe,struct rtl_fe_flow *f){(void)fe;f->list.prev->next=f->list.next;f->list.next->prev=f->list.prev;free(f);deleted++;return 0;}
+static int fe_delete(struct rtl_fe *fe,struct rtl_fe_flow *f){rb_erase(&f->cookie_node,&fe->cookies);f->list.prev->next=f->list.next;f->list.next->prev=f->list.prev;free(f);deleted++;return 0;}
 '''.replace('struct rtl_fe_port {', 'struct rtl_fe_port {')
 common = common.replace('struct rtl_fe_port {struct net_device', 'struct rtl_fe_port {struct rtl_fe *fe;struct net_device')
 test = r'''

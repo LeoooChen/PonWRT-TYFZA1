@@ -87,6 +87,66 @@ static void gem_filter(struct omci_agent *agent,unsigned int n,unsigned int vid)
  be32(body+10,0x400f0000);be32(body+14,0x80000|((vid+100)<<3)|4);
  assert(!request(agent,8,171,0x500+n,body,sizeof(body)));
 }
+static bool channel(unsigned gem,unsigned vid,unsigned addr){
+ struct rtl_itu_paths *paths=&pon.itu_paths->paths;
+ struct rtl_evto_packet input={.count=1,.protocol=addr?0x0800:0x86dd,.ipv4_dst=addr,.ipv6=!addr,.tag={{0x8100,vid}}},out;
+ for(unsigned i=0;i<paths->count;i++)if(paths->path[i].gem_id==gem)
+  return !!rtl_itu_path_receive_vlan(paths,paths->path[i].index,&input,&out);
+ return false;
+}
+static unsigned int set_groups(struct omci_agent *a,const unsigned char rows[24]){
+ unsigned char req[36]={};be16(req,++transaction);req[2]=0x5d;req[3]=11;
+ be16(req+4,281);be16(req+6,0x210);be16(req+8,26);be16(req+10,0x0080);memcpy(req+12,rows,24);
+ memset(reply,0xa5,sizeof(reply));int error=0;
+ assert(tyfza1_omci_dispatch_apply(a,req,sizeof(req),reply,sizeof(reply),&error,apply,NULL)>=11);
+ return reply[10];
+}
+static void iptv(struct omci_agent *a){
+ unsigned char body[26]={};be16(body,3998);be16(body+2,0xffff);body[4]=2;
+ assert(!request(a,4,268,0x110,body,13));
+ memset(body,0,sizeof(body));be16(body,0x110);assert(!request(a,4,281,0x210,body,10));
+ memset(body,0,sizeof(body));be16(body,1);body[2]=4;body[3]=6;be16(body+4,0x210);
+ assert(!request(a,4,47,0x310,body,14));
+ memset(body,0,sizeof(body));be16(body,42);body[24]=4;body[25]=1;
+ assert(!request(a,4,84,0x310,body,26));
+ memset(body,0,sizeof(body));be16(body,0x0080);be16(body+2,3999);be16(body+4,1);
+ be32(body+6,0xef010101);be32(body+10,0xef010110);
+ assert(!request(a,8,281,0x210,body,14));
+ unsigned int base=0,extra=0;
+ for(unsigned int i=0;i<pon.itu_paths->paths.count;i++){
+  const struct rtl_itu_path *p=&pon.itu_paths->paths.path[i];
+  if(p->gem_id!=3998 && p->gem_id!=3999)continue;
+  assert(p->multicast && !p->tcont && p->vlan==42);
+  if(p->gem_id==3998)base++;else extra++;
+ }
+ assert(base==1 && extra==1);
+ assert(channel(3999,42,0xef010101) && channel(3999,42,0xef010110));
+ assert(!channel(3999,42,0xef010111) && !channel(3999,41,0xef010101));
+ assert(!channel(3998,42,0xef010101)); /* Only the additional GEM was assigned this group. */
+ assert(channel(3998,42,0) && !channel(3999,42,0)); /* IPv4 rows leave IPv6 on the primary CTP. */
+ unsigned int steady=programs;unsigned long long epoch=pon.itu_path_epoch;
+ be32(body+6,0xef020201);be32(body+10,0xef020210);assert(!request(a,8,281,0x210,body,14));
+ assert(channel(3999,42,0xef020201) && !channel(3999,42,0xef010110));
+ be16(body+4,2);be32(body+6,0xef030301);be32(body+10,0xef030310);assert(!request(a,8,281,0x210,body,14));
+ assert(channel(3999,42,0xef030301) && channel(3999,42,0xef020210));
+ be16(body+2,3998);assert(!request(a,8,281,0x210,body,14));
+ assert(channel(3998,42,0xef030301) && !channel(3998,42,0xef020210));
+ be16(body+2,3999);memset(body+6,0,8);assert(!request(a,8,281,0x210,body,14));
+ assert(!channel(3999,42,0xef030301) && channel(3998,42,0xef030301));
+ assert(channel(3999,42,0xef020210));
+ assert(programs==steady && pon.itu_path_epoch==epoch && pon.itu_paths_ready);
+ be16(body+4,1);assert(!request(a,8,281,0x210,body,14));
+ assert(!channel(3999,42,0xef020210) && channel(3998,42,0xef030301));
+ be16(body+2,3998);be16(body+4,2);assert(!request(a,8,281,0x210,body,14));
+ assert(!channel(3998,42,0xef030301)); /* Clearing the table must not re-open all IPv4 groups. */
+ unsigned char rows[24]={};be16(rows,3998);be16(rows+2,1);be32(rows+4,0xef040401);be32(rows+8,0xef040410);
+ memcpy(rows+12,rows,12);be16(rows+14,2);be32(rows+16,0xef050501);be32(rows+20,0xef050500);
+ assert(set_groups(a,rows)!=0 && !channel(3998,42,0xef040401)); /* No partial extended Set-table. */
+ be32(rows+20,0xef050510);assert(!set_groups(a,rows));
+ assert(channel(3998,42,0xef040401) && channel(3998,42,0xef050510));
+ memset(rows+4,0,8);be32(rows+16,0xef060601);be32(rows+20,0xef060610);assert(!set_groups(a,rows));
+ assert(!channel(3998,42,0xef040401) && !channel(3998,42,0xef050510) && channel(3998,42,0xef060601));
+}
 int main(void){
  for(unsigned int mode=RTL_PON_GPON;mode<=RTL_PON_XGSPON;mode++) {
  pon=(struct rtl9617c_pon){.mode=mode,.puc_configured=1,.pdc_configured=1,.data_devices={&dev}};
@@ -155,6 +215,7 @@ int main(void){
  }
  struct rtl_evto_packet denied={.count=1,.protocol=0x8863,.tag={{0x8100,99}}},discard;
  assert(!rtl_itu_path_transmit_vlan(&pon.itu_paths->paths,&denied,&discard));
+ iptv(agent);
  tyfza1_omci_free(agent);free(pon.itu_paths);
  }
  puts("Real OMCI FFI/kernel commit: ANI ports before VLAN filters, ambiguous forwarding, PPPoE GEM/IWTP tag rules and hardware-failure retry passed");

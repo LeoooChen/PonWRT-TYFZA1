@@ -12,6 +12,9 @@ struct rtl_itu_path {
 	unsigned char pbits, multicast, queue, encrypted, index, downstream_pbits;
 	unsigned short vlan_profile[RTL_EVTO_STAGES];
 	unsigned char vlan_exclude, unmarked_mode, default_priority, mapper_dscp[24];
+	/* Trailing fields affect only software admission on a multicast GEM. */
+	unsigned int group_first, group_last;
+	unsigned char group_primary;
 };
 
 struct rtl_itu_paths {
@@ -25,6 +28,26 @@ struct rtl_itu_paths {
 static inline unsigned long rtl_itu_paths_bytes(const struct rtl_itu_paths *paths)
 {
 	return sizeof(*paths) + paths->profile_count * sizeof(paths->profile[0]);
+}
+
+/* Only software consumes IPv4 ranges. Adjacent ranges can share one GEM/VLAN
+ * mapping; changing them does not require withdrawing GEMs or Linux carrier. */
+static inline int rtl_itu_same_program(const struct rtl_itu_paths *a, const struct rtl_itu_paths *b)
+{
+	unsigned int i = 0, j = 0;
+	const unsigned long config = __builtin_offsetof(struct rtl_itu_path, group_first);
+
+	if (a->profile_count != b->profile_count || memcmp(a->weights, b->weights, sizeof(a->weights)) ||
+	    memcmp(a->profile, b->profile, a->profile_count * sizeof(*a->profile))) return 0;
+	while (i < a->count && j < b->count) {
+		const struct rtl_itu_path *pa = &a->path[i++], *pb = &b->path[j++];
+
+		if (memcmp(pa, pb, config)) return 0;
+		if (!pa->multicast) continue;
+		while (i < a->count && !memcmp(pa, &a->path[i], config)) i++;
+		while (j < b->count && !memcmp(pb, &b->path[j], config)) j++;
+	}
+	return i == a->count && j == b->count;
 }
 
 static inline int rtl_itu_path_vlan(const struct rtl_itu_paths *paths, const struct rtl_itu_path *path,
@@ -87,6 +110,8 @@ static inline const struct rtl_itu_path *rtl_itu_path_receive_vlan(const struct 
 		const struct rtl_itu_path *path = &paths->path[i];
 		struct rtl_evto_packet packet = *input;
 		if ((index != RTL_EVTO_NONE && path->index != index) ||
+		    ((path->group_first || path->group_primary) && !(path->group_primary && input->ipv6) &&
+		     (!path->group_first || input->ipv4_dst < path->group_first || input->ipv4_dst > path->group_last)) ||
 		    !rtl_itu_path_vlan(paths, path, &packet, 2, RTL_EVTO_STAGES, 1) ||
 		    !(path->downstream_pbits & (1U << packet.priority)) ||
 		    !rtl_itu_path_matches(path, packet.count ? packet.tag[0].tci & 4095 : RTL_ITU_VLAN_ANY) ||

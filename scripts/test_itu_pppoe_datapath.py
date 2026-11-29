@@ -143,6 +143,31 @@ static struct sk_buff *packet(unsigned vid,bool metadata,unsigned code){
  else __vlan_insert_tag(s,htons(0x8100),vid);}
  return s;
 }
+static void checksum(u8 *data,unsigned len,u8 *out){
+ unsigned sum=0;for(unsigned i=0;i<len;i+=2)sum+=get_unaligned_be16(data+i);
+ while(sum>>16)sum=(sum&65535)+(sum>>16);sum=~sum;out[0]=sum>>8;out[1]=sum;
+}
+static struct sk_buff *iptv_packet(unsigned vid,bool metadata,bool ppp,unsigned group,unsigned seq,bool join){
+ struct sk_buff*s=packet(0,false,0);unsigned iplen=join?28:20+8+12+7*188;
+ s->len=14+8*ppp+iplen;memset(s->data,0,s->len);
+ s->data[0]=ppp?2:1;s->data[5]=1;s->data[6]=2;
+ if(!ppp){s->data[2]=0x5e;s->data[3]=(group>>16)&127;s->data[4]=group>>8;s->data[5]=group;}
+ s->data[12]=ppp?0x88:8;s->data[13]=ppp?0x64:0;
+ if(ppp){s->data[14]=0x11;s->data[17]=1;s->data[18]=(iplen+2)>>8;s->data[19]=(iplen+2)&255;s->data[21]=PPP_IP;}
+ u8*ip=s->data+14+8*ppp,*udp=ip+20,*rtp=udp+8;
+ ip[0]=0x45;ip[2]=iplen>>8;ip[3]=iplen&255;ip[8]=join?1:16;ip[9]=join?2:17;ip[12]=192;ip[15]=1;
+ for(unsigned i=0;i<4;i++)ip[16+i]=group>>(24-8*i);
+ checksum(ip,20,ip+10);
+ if(join){udp[0]=0x16;memcpy(udp+4,ip+16,4);checksum(udp,8,udp+2);}
+ else {
+  udp[1]=1;udp[2]=0x13;udp[3]=0x88;udp[4]=(iplen-20)>>8;udp[5]=(iplen-20)&255;
+  rtp[0]=0x80;rtp[1]=33;rtp[2]=seq>>8;rtp[3]=seq;rtp[11]=1;
+  for(unsigned i=0;i<7*188;i++)rtp[12+i]=i%188?(u8)(seq+i):0x47;
+ }
+ if(metadata){s->tagged=true;s->vlan_proto=htons(0x8100);s->vlan_tci=vid;}
+ else __vlan_insert_tag(s,htons(0x8100),vid);
+ return s;
+}
 static struct sk_buff *dhcp_packet(unsigned vid,bool metadata,bool reply){
  struct sk_buff*s=packet(0,false,0);s->len=342;memset(s->data+12,0,s->len-12);
  u8*ip=s->data+14,*udp=ip+20,*bootp=udp+8;
@@ -328,6 +353,33 @@ int main(int argc,char**argv){
  inner.vlan_id=900;inner.vlan_proto=htons(0x88a8);assert(!rtl_pon_itu_service_entry(&dev,&tags));
  tags.count=0;assert(!rtl_pon_itu_service_entry(&dev,&tags));
  puts("IPTV VLAN48: DHCP Discover reaches GEM10/DMA and Offer retains VLAN48 on RX, routed/bridged and inline/metadata; QinQ lookup remains exact");
+ /* IGMP travels upstream on the bidirectional service; RTP arrives on the additional GEM. */
+ dev.upper=&vlan;dev.bridge_port=false;vlan.vlan_id=42;p->count=2;p->profile_count=0;
+ p->path[0]=(struct rtl_itu_path){.index=11,.gem_id=3999,.vlan=42,.multicast=1,.downstream_pbits=255,
+  .group_first=0xef010101,.group_last=0xef010110};
+ memset(p->path[0].vlan_profile,255,sizeof(p->path[0].vlan_profile));
+ p->path[1]=(struct rtl_itu_path){.index=8,.gem_id=4000,.vlan=42,.pbits=255,.downstream_pbits=255,.tcont=1};
+ memset(p->path[1].vlan_profile,255,sizeof(p->path[1].vlan_profile));
+ for(unsigned ppp=0;ppp<2;ppp++)for(unsigned meta=0;meta<2;meta++){
+  unsigned base=delivered;
+  dma.read=dma.write=0;
+  assert(rtl_pon_itu_data_transmit(&pon,iptv_packet(42,meta,ppp,0xef010101,0,true),&dev)==NETDEV_TX_OK);
+  const u8*tx=dma.memory+64*sizeof(struct rtl_dma_descriptor)+16;
+  assert(dma.write==1 && readl(tx-8)==(BIT(30)|(8<<18)) && get_unaligned_be16(tx+14)==42 && tx[18+ppp*8+20]==0x16);
+  for(unsigned seq=0;seq<64;seq++){
+   struct sk_buff *s=iptv_packet(42,meta,ppp,0xef010101,seq,false);
+   u8 expected[7*188];memcpy(expected,s->data+s->len-sizeof(expected),sizeof(expected));
+   rtl_pon_itu_data_receive(&pon,&napi,s,7|(11<<8));
+   unsigned off=18+8*ppp+20+8;
+   assert(delivered==base+seq+1 && received_length==off+12+7*188 && get_unaligned_be16(received+14)==42);
+   assert(get_unaligned_be16(received+off+2)==seq && !memcmp(received+off+12,expected,sizeof(expected)));
+  }
+  rtl_pon_itu_data_receive(&pon,&napi,iptv_packet(42,meta,ppp,0xef010111,64,false),7|(11<<8));
+  rtl_pon_itu_data_receive(&pon,&napi,iptv_packet(41,meta,ppp,0xef010101,65,false),7|(11<<8));
+  rtl_pon_itu_data_receive(&pon,&napi,iptv_packet(42,meta,ppp,0xef010101,66,false),7|(12<<8));
+  assert(delivered==base+64);
+ }
+ puts("IPTV VLAN42: ordered MPEG-TS/RTP on IPoE and PPPoE; out-of-range, wrong VID and wrong GEM rejected");
  free(dma.memory);free(dma.registers);free(state);
  puts(retry?"PADI DMA BUSY retry preserves original SKB and single VLAN edit; PADO return passed":"PADI VLAN46/GEM1033/TCONT1/queue0 -> DMA bytes; PADO GEM8 -> VLAN46; inline/metadata and IWTP rewrite passed");
 }

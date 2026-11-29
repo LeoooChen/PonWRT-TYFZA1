@@ -48,6 +48,7 @@ static int rtl_evto_skb_read(const struct rtl_itu_paths *paths, struct sk_buff *
 		struct iphdr buffer;
 		const struct iphdr *ip = skb_header_pointer(skb, offset, sizeof(buffer), &buffer);
 		if (ip && ip->version == 4 && ip->ihl >= 5) {
+			packet->ipv4_dst = ntohl(ip->daddr);
 			packet->dscp = ip->tos >> 2;
 			if (ip->protocol == IPPROTO_UDP && !(ntohs(ip->frag_off) & IP_OFFSET)) udp_offset = offset + ip->ihl * 4;
 		}
@@ -58,6 +59,7 @@ static int rtl_evto_skb_read(const struct rtl_itu_paths *paths, struct sk_buff *
 			u8 next = ip->nexthdr;
 			__be16 fragment;
 			int position;
+			packet->ipv6 = 1;
 			packet->dscp = ipv6_get_dsfield(ip) >> 2;
 			position = ipv6_skip_exthdr(skb, offset + sizeof(buffer), &next, &fragment);
 			if (position >= 0 && next == IPPROTO_UDP && !(ntohs(fragment) & ~7U)) udp_offset = position;

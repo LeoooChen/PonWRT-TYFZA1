@@ -13,7 +13,7 @@ use super::protocol::{
 };
 use super::provisioning::{
     DataPathAttribute, DataPathCandidate, DataPathEntity, DataPathGraph, DataPathTableRow,
-    ProvisioningSnapshot, DATA_PATH_VLAN_ANY, DATA_PATH_VLAN_TAGGED, DATA_PATH_VLAN_UNTAGGED,
+    MulticastRange, ProvisioningSnapshot, DATA_PATH_VLAN_ANY, DATA_PATH_VLAN_TAGGED, DATA_PATH_VLAN_UNTAGGED,
 };
 use super::schema::{self, AttributeAccess, AttributeKind, CreateSource, ManagedEntityOrigin};
 use super::security;
@@ -68,6 +68,7 @@ struct Attribute {
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 struct ManagedEntity {
     attributes: BTreeMap<u8, Attribute>,
+    multicast_ipv4_configured: bool,
 }
 
 impl ManagedEntity {
@@ -819,15 +820,20 @@ impl Mib {
                 .get_mut(&index)
                 .expect("attribute was validated above");
             if is_table {
-                let key = value[..8].to_vec();
-                if value[8..].iter().all(|byte| *byte == 0xff) {
-                    attribute.table_rows.remove(&key);
+                let Some((key, delete)) = table_row_key(request.class_id, index, &value) else {
+                    return Response::new(request, RESULT_PARAMETER_ERROR);
+                };
+                if delete {
+                    attribute.table_rows.remove(key);
                 } else {
                     if request.class_id == CLASS_EXTENDED_VLAN_TAGGING && index == 6
-                        && !attribute.table_rows.contains_key(&key) && attribute.table_rows.len() == 32 {
+                        && !attribute.table_rows.contains_key(key) && attribute.table_rows.len() == 32 {
                         return Response::new(request, 1);
                     }
-                    attribute.table_rows.insert(key, value);
+                    attribute.table_rows.insert(key.to_vec(), value);
+                }
+                if request.class_id == CLASS_MULTICAST_GEM_INTERWORKING_TP && index == 9 {
+                    entity.multicast_ipv4_configured = true;
                 }
             } else {
                 attribute.value = value;
@@ -1104,17 +1110,22 @@ impl Mib {
             if request.class_id == CLASS_EXTENDED_VLAN_TAGGING && index == 6 && !valid_extended_vlan_row(row) {
                 return Response::new(request, RESULT_PARAMETER_ERROR);
             }
-            let key = row[..8].to_vec();
-            if row[8..].iter().all(|byte| *byte == 0xff) {
-                rows.remove(&key);
+            let Some((key, delete)) = table_row_key(request.class_id, index, row) else {
+                return Response::new(request, RESULT_PARAMETER_ERROR);
+            };
+            if delete {
+                rows.remove(key);
             } else {
-                rows.insert(key, row.to_vec());
+                rows.insert(key.to_vec(), row.to_vec());
             }
         }
         if request.class_id == CLASS_EXTENDED_VLAN_TAGGING && index == 6 && rows.len() > 32 {
             return Response::new(request, 1);
         }
         attribute.table_rows = rows;
+        if request.class_id == CLASS_MULTICAST_GEM_INTERWORKING_TP && index == 9 {
+            entity.multicast_ipv4_configured = true;
+        }
         self.increment_mib_sync();
         Response::set_success(request)
     }
@@ -1175,7 +1186,7 @@ impl Mib {
         let mut tcont_alloc = BTreeMap::<u16, u16>::new();
         let mut gem_id_by_entity = BTreeMap::<u16, u16>::new();
         let mut unicast_by_entity = BTreeMap::<u16, DataPathCandidate>::new();
-        let mut multicast_by_iwtp = BTreeMap::<u16, DataPathCandidate>::new();
+        let mut multicast_by_iwtp = BTreeMap::<u16, Vec<DataPathCandidate>>::new();
         let mut mapper_paths = BTreeMap::<(u16, u16, Option<u16>), DataPathCandidate>::new();
         let mut bridge_paths = BTreeMap::<u16, Vec<DataPathCandidate>>::new();
         use super::provisioning::VlanProfile;
@@ -1293,6 +1304,7 @@ impl Mib {
                             pbit_mask: if direction & 1 != 0 { u8::MAX } else { 0 },
                             downstream_pbits: if direction & 2 != 0 { u8::MAX } else { 0 },
                             multicast: false,
+                            multicast_range: None,
                             vlan_profiles: [None; 5],
                             vlan_exclude: 0, unmarked_mode: 0, default_priority: 0, mapper_dscp: [0; 24],
                         },
@@ -1301,11 +1313,8 @@ impl Mib {
             }
         }
 
-        /*
-         * Class 281 attribute 1 points to a GEM Port Network CTP. That GEM uses
-         * multicast type and the downstream channel, deriving membership directly
-         * from the CTP.
-         */
+        // G.988 Class 281 points at one explicit CTP; its IPv4 table
+        // can name additional GEM ports without creating additional CTPs.
         for (&(class_id, iwtp_id), iwtp) in &self.entities {
             if class_id != CLASS_MULTICAST_GEM_INTERWORKING_TP {
                 continue;
@@ -1317,20 +1326,34 @@ impl Mib {
             let Some(&gem_id) = gem_id_by_entity.get(&ctp_entity) else {
                 continue;
             };
-            multicast_by_iwtp.insert(
-                iwtp_id,
-                DataPathCandidate {
-                    alloc_id: u16::MAX,
-                    gem_id,
-                    vlan_id: DATA_PATH_VLAN_ANY,
-                    pbit_mask: u8::MAX,
-                    downstream_pbits: u8::MAX,
-                    multicast: true,
-                    vlan_profiles: [None, None, None,
-                        None, profile(CLASS_MULTICAST_GEM_INTERWORKING_TP, iwtp_id)],
-                    vlan_exclude: 0, unmarked_mode: 0, default_priority: 0, mapper_dscp: [0; 24],
-                },
-            );
+            let base = DataPathCandidate {
+                alloc_id: u16::MAX, gem_id, vlan_id: DATA_PATH_VLAN_ANY,
+                pbit_mask: u8::MAX, downstream_pbits: u8::MAX, multicast: true,
+                multicast_range: None,
+                vlan_profiles: [None, None, None, None, profile(class_id, iwtp_id)],
+                vlan_exclude: 0, unmarked_mode: 0, default_priority: 0, mapper_dscp: [0; 24],
+            };
+            let mut paths = Vec::new();
+            if let Some(table) = iwtp.attributes.get(&9) {
+                for row in table.table_rows.values() {
+                    let port = u16::from_be_bytes([row[0], row[1]]);
+                    let range = MulticastRange {
+                        first: u32::from_be_bytes(row[4..8].try_into().unwrap()),
+                        last: u32::from_be_bytes(row[8..12].try_into().unwrap()),
+                        primary: port == gem_id,
+                    };
+                    paths.push(DataPathCandidate { gem_id: port, multicast_range: Some(range), ..base.clone() });
+                }
+            }
+            if !iwtp.multicast_ipv4_configured && paths.is_empty() {
+                paths.push(base);
+            } else if !paths.iter().any(|p| p.gem_id == gem_id) {
+                // No IPv4 groups on the explicit CTP. Its IPv6 service is independent.
+                paths.push(DataPathCandidate { multicast_range: Some(MulticastRange {
+                    first: 0, last: 0, primary: true,
+                }), ..base });
+            }
+            multicast_by_iwtp.insert(iwtp_id, paths);
         }
 
         /*
@@ -1426,8 +1449,7 @@ impl Mib {
                 Some(6) => multicast_by_iwtp
                     .get(&pointer)
                     .cloned()
-                    .into_iter()
-                    .collect::<Vec<_>>(),
+                    .unwrap_or_default(),
                 _ => Vec::new(),
             };
             let bridge = bridge.attributes.get(&1).and_then(|a| be_u16(&a.value)).unwrap();
@@ -1522,12 +1544,8 @@ impl Mib {
          * Class 281 activates its downstream GEM at creation time. Existing bridge
          * paths preserve concrete VIDs; DATA_PATH_VLAN_ANY represents GEM-wide delivery.
          */
-        for path in multicast_by_iwtp.into_values() {
-            if !bridged_multicast.contains(&path.gem_id) && !snapshot
-                .data_paths
-                .iter()
-                .any(|current| current.multicast && current.gem_id == path.gem_id)
-            {
+        for path in multicast_by_iwtp.into_values().flatten() {
+            if !bridged_multicast.contains(&path.gem_id) {
                 snapshot.data_paths.push(path);
             }
         }
@@ -1572,6 +1590,7 @@ impl Mib {
                 path.gem_id,
                 path.pbit_mask,
                 path.downstream_pbits,
+                path.multicast_range,
             )
         });
         snapshot.data_paths.dedup();
@@ -1855,6 +1874,18 @@ fn collect_multicast_acl_vlan_id(row: &[u8], output: &mut BTreeSet<u16>) {
     if (1..=4094).contains(&vlan_id) {
         output.insert(vlan_id);
     }
+}
+
+fn table_row_key(class: u16, index: u8, row: &[u8]) -> Option<(&[u8], bool)> {
+    if class == CLASS_MULTICAST_GEM_INTERWORKING_TP && index == 9 {
+        // G.988: GEM port + secondary key; two zero IPv4 addresses delete the row.
+        let start = u32::from_be_bytes(row[4..8].try_into().ok()?);
+        let end = u32::from_be_bytes(row[8..12].try_into().ok()?);
+        let delete = start == 0 && end == 0;
+        if !delete && (start >> 28 != 14 || end >> 28 != 14 || start > end) { return None; }
+        return Some((&row[..4], delete));
+    }
+    Some((&row[..8], row[8..].iter().all(|b| *b == 0xff)))
 }
 
 #[cfg(test)]
@@ -2202,6 +2233,7 @@ mod tests {
                 alloc_id: u16::MAX,
                 gem_id: 4000,
                 vlan_id: 85,
+                multicast_range: None,
                 pbit_mask: u8::MAX,
                 downstream_pbits: u8::MAX,
                 multicast: true,
@@ -2214,6 +2246,7 @@ mod tests {
                 alloc_id: u16::MAX,
                 gem_id: 4000,
                 vlan_id: DATA_PATH_VLAN_UNTAGGED,
+                multicast_range: None,
                 pbit_mask: u8::MAX,
                 downstream_pbits: u8::MAX,
                 multicast: true,

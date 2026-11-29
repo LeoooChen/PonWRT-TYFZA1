@@ -68,6 +68,10 @@ int main(void) {
  fe_bridge_wire(&bridge,&skb,&wire);
  assert(skb.saved.tags==1 && skb.saved.tag[0].tci==(5<<13|200) && skb.saved.pon_gem==8);
  fe_bridge_capture(&bridge,&skb,&input);
+ fe.itu_paths->path[0].multicast=1;
+ fe_bridge_forwarded(&bridge,&skb,&output);fe_bridge_work(&bridge.work.work);
+ assert(installed==1); /* Shared PPPoE MACs must not bypass group admission. */
+ fe.itu_paths->path[0].multicast=0;
  fe_bridge_forwarded(&bridge,&skb,&output);fe_bridge_work(&bridge.work.work);
  assert(installed==2 && last.key.llid==8 && last.vlan_count==1 && last.ingress_tci[0]==(5<<13|200));
  assert(last.action.vlan_set && last.action.vlan_count==0 && last.action.destination==0);

@@ -174,20 +174,27 @@ ssize_t rtl_pon_itu_paths_write(struct rtl9617c_pon *pon, const char *buf, size_
 	struct rtl_itu_path_state *state, *old;
 	struct net_device *dev;
 	unsigned int i, j, entries, profiles, schedules, schedule_mask = 0, unique = 0, cursor;
+	unsigned int record_bytes;
+	bool groups_only;
 	int ret = 0;
 
-	if (count < 12 || get_unaligned_le16(buf) != 4 || get_unaligned_le32(buf + 8) != count) return -EINVAL;
+	if (count < 12 || get_unaligned_le32(buf + 8) != count) return -EINVAL;
+	switch (get_unaligned_le16(buf)) {
+	case 4: record_bytes = RTL_ITU_PATH_WIRE_BYTES; break;
+	case 5: record_bytes = RTL_ITU_PATH_V5_BYTES; break;
+	default: return -EINVAL;
+	}
 	entries = get_unaligned_le16(buf + 2);
 	profiles = get_unaligned_le16(buf + 4);
 	schedules = get_unaligned_le16(buf + 6);
-	cursor = 12 + entries * RTL_ITU_PATH_WIRE_BYTES;
+	cursor = 12 + entries * record_bytes;
 	if (entries > RTL_ITU_PATH_MAX || profiles > entries * RTL_EVTO_STAGES || schedules > 31 || cursor > count) return -EMSGSIZE;
 	state = kvzalloc(sizeof(*state) + profiles * sizeof(struct rtl_evto_profile), GFP_KERNEL);
 	if (!state) return -ENOMEM;
 	state->paths.count = entries;
 	state->paths.profile_count = profiles;
 	for (i = 0; i < entries; i++) {
-		const u8 *record = (const u8 *)buf + 12 + i * RTL_ITU_PATH_WIRE_BYTES;
+		const u8 *record = (const u8 *)buf + 12 + i * record_bytes;
 		struct rtl_itu_path *path = &state->paths.path[i];
 
 		path->alloc_id = get_unaligned_le16(record);
@@ -197,6 +204,17 @@ ssize_t rtl_pon_itu_paths_write(struct rtl9617c_pon *pon, const char *buf, size_
 		path->queue = record[8]; path->encrypted = record[9];
 		path->tcont = get_unaligned_le16(record + 10);
 		path->downstream_pbits = record[12];
+		if (record_bytes == RTL_ITU_PATH_V5_BYTES) {
+			if (path->multicast == 2) {
+				path->multicast = 1;
+				path->group_primary = 1;
+			}
+			path->group_first = get_unaligned_le32(record + RTL_ITU_PATH_WIRE_BYTES);
+			path->group_last = get_unaligned_le32(record + RTL_ITU_PATH_WIRE_BYTES + 4);
+			if ((path->group_first || path->group_last) && (!path->multicast ||
+			    path->group_first >> 28 != 14 || path->group_last >> 28 != 14 ||
+			    path->group_first > path->group_last)) { ret = -EINVAL; goto free; }
+		}
 		for (j = 0; j < RTL_EVTO_STAGES; j++) {
 			path->vlan_profile[j] = get_unaligned_le16(record + 13 + j * 2);
 			if (path->vlan_profile[j] != RTL_EVTO_NONE && path->vlan_profile[j] >= profiles) {
@@ -291,6 +309,8 @@ ssize_t rtl_pon_itu_paths_write(struct rtl9617c_pon *pon, const char *buf, size_
 	    !memcmp(&old->paths, &state->paths, rtl_itu_paths_bytes(&state->paths)))
 		goto unlock;
 	dev = rcu_access_pointer(pon->data_devices[0]);
+	groups_only = pon->itu_paths_ready && old && rtl_itu_same_program(&old->paths, &state->paths);
+	if (groups_only) goto publish;
 	netif_tx_disable(dev);
 	rtl_pon_itu_paths_invalidate(pon, pon->mode);
 	ret = pon->itu_paths_error;
@@ -300,9 +320,11 @@ ssize_t rtl_pon_itu_paths_write(struct rtl9617c_pon *pon, const char *buf, size_
 	state->paths.generation = pon->itu_path_epoch;
 	ret = rtl9617c_ni_itu_paths(pon->ni_dev, dev, &state->paths);
 	if (ret) goto wake;
+publish:
 	old = rcu_replace_pointer(pon->itu_paths, state, lockdep_is_held(&pon->lock));
 	if (old) kvfree_rcu(old, rcu);
 	state = NULL;
+	if (groups_only) goto unlock;
 	pon->itu_paths_ready = entries != 0;
 	rtl_pon_itu_carrier(pon);
 wake:
@@ -325,7 +347,9 @@ ssize_t rtl_pon_itu_paths_upload(struct rtl9617c_pon *pon, const char *buf, loff
 	int ret = 0;
 	mutex_lock(&pon->control_lock);
 	if (!offset) {
-		if (count < 12 || get_unaligned_le16(buf) != 4) { ret = -EINVAL; goto unlock; }
+		if (count < 12 || (get_unaligned_le16(buf) != 4 && get_unaligned_le16(buf) != 5)) {
+			ret = -EINVAL; goto unlock;
+		}
 		bytes = get_unaligned_le32(buf + 8);
 		if (bytes < 12 || bytes > RTL_ITU_CONFIG_WIRE_MAX) { ret = -EMSGSIZE; goto unlock; }
 		kvfree(pon->itu_upload);
@@ -364,13 +388,20 @@ ssize_t rtl_pon_itu_paths_state(struct rtl9617c_pon *pon, char *buf)
 	length = sysfs_emit(buf, "configured=%u error=%d epoch=%llu paths=%u session=%llu profiles=%u\n",
 		pon->itu_paths_ready, pon->itu_paths_error, pon->itu_path_epoch,
 		state ? state->paths.count : 0, pon->itu_line_epoch, state ? state->paths.profile_count : 0);
-	if (state) for (i = 0; i < state->paths.count && length < PAGE_SIZE - 180; i++) {
+	if (state) for (i = 0; i < state->paths.count && length < PAGE_SIZE - 220; i++) {
 		const struct rtl_itu_path *path = &state->paths.path[i];
 
-		length += sysfs_emit_at(buf, length, "gem=%u index=%u alloc=%u tcont=%u queue=%u vlan=%u pbits=%02x multicast=%u upstream_aes=%u downstream_pbits=%02x vlan_exclude=%02x unmarked=%u\n",
+		length += sysfs_emit_at(buf, length, "gem=%u index=%u alloc=%u tcont=%u queue=%u vlan=%u pbits=%02x multicast=%u upstream_aes=%u downstream_pbits=%02x vlan_exclude=%02x unmarked=%u",
 			path->gem_id, path->index, path->alloc_id, path->tcont, path->queue,
 			path->vlan, path->pbits, path->multicast, path->encrypted, path->downstream_pbits,
 			path->vlan_exclude, path->unmarked_mode);
+		if (path->group_first) {
+			__be32 first = cpu_to_be32(path->group_first), last = cpu_to_be32(path->group_last);
+			length += sysfs_emit_at(buf, length, " ipv4_groups=%pI4-%pI4", &first, &last);
+		} else if (path->group_primary) {
+			length += sysfs_emit_at(buf, length, " ipv4_groups=none");
+		}
+		length += sysfs_emit_at(buf, length, "\n");
 	}
 	return length;
 }

@@ -276,6 +276,8 @@ static int fe_bridge_learn(struct rtl_fe_bridge *bridge,const struct fe_bridge_p
   if(wire.count)wire.priority=wire.tag[0].tci>>13;
   ret=fe_evto_invariant(fe->itu_paths,&wire,false,true,true,packet->input.pon_gem,&inverse);
   if(ret)return ret;
+  /* A learned L2 rule cannot enforce the IPTV destination group, including inside PPPoE. */
+  if(inverse.path->multicast)return -EOPNOTSUPP;
   data.key.llid=packet->input.pon_gem;
  }
  if(data.output->netdev==fe->itu_netdev) {
