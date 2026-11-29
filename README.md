@@ -6,7 +6,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/LeoooChen/PonWRT-TYFZA1/releases"><img src="https://img.shields.io/github/v/release/LeoooChen/PonWRT-TYFZA1?include_prereleases&amp;label=release&amp;color=0f766e" alt="最新版本"></a>
+  <a href="RELEASE_NOTES.md#v090-beta"><img src="https://img.shields.io/badge/PonWRT-0.9.0--beta-0f766e" alt="固件 0.9.0-beta"></a>
   <a href="https://github.com/LeoooChen/PonWRT-TYFZA1/actions/workflows/build-release.yml"><img src="https://img.shields.io/github/actions/workflow/status/LeoooChen/PonWRT-TYFZA1/build-release.yml?label=build" alt="固件构建"></a>
   <a href="COPYING"><img src="https://img.shields.io/badge/license-GPL--2.0-blue" alt="GPL-2.0"></a>
 </p>
@@ -14,6 +14,7 @@
 <p align="center">
   <a href="#下载固件">下载固件</a> ·
   <a href="#刷入">刷入指南</a> ·
+  <a href="#librespeed-测速">LibreSpeed 测速</a> ·
   <a href="#wi-fi-硬件加速">Wi-Fi 硬件加速</a> ·
   <a href="RELEASE_NOTES.md">更新日志</a> ·
   <a href="https://github.com/LeoooChen/PonWRT-TYFZA1/issues">问题反馈</a>
@@ -21,47 +22,54 @@
 
 ## 关于项目
 
-PonWRT-TYFZA1 是面向天翼 TYFZA1 光猫的 OpenWrt 适配项目。设备采用 Realtek RTL9617C 四核 Cortex-A55，固件基于 Linux 6.18.55。
+**PonWRT 0.9.0-beta** 基于 OpenWrt 和 Linux 6.18.55，为采用 Realtek RTL9617C 四核 Cortex-A55 的天翼 TYFZA1 提供固件。全千兆版和带蓝色 2.5G LAN1 的机型共用同一镜像。
 
-- **PON 适配**：10G-EPON、XG-PON 线路认证、业务配置和状态管理。
-- **双频无线**：2.4 GHz / 5 GHz、WPA2、Wi-Fi 6 和 160 MHz。
-- **硬件加速**：有线与 Wi-Fi 双向硬件转发，可在 LuCI 中启用流量卸载。
-- **原生体验**：使用 LuCI 管理上网、无线和防火墙，通过 sysupgrade 升级。
+- **光口与 IPTV**：ONU 菜单提供 EPON、10G-EPON、GPON、XG-PON 和 XGS-PON 线路配置，可查看运营商下发的组播通道。
+- **双频 Wi-Fi 6**：5 GHz 支持 160 MHz。本版优化 HE160 单流收发，并修复多客户端传输时尾包等待时间过长的问题。
+- **硬件加速**：双 PE 分别处理无线收发，配合转发引擎卸载有线与 Wi-Fi 流量。可在 LuCI 查看卸载状态和硬件流表计数。
+- **网络配置**：使用 LuCI 管理 PPPoE、VLAN、网桥和防火墙；内置 MACVLAN，可在同一物理接口上创建具有独立 MAC 地址的虚拟接口。
 - **原厂数据保留**：启动时自动读取本机身份、光学校准和无线校准；扩容时将原厂配置与应用数据保存为两份压缩副本。
+
+## LibreSpeed 测速
+
+0.9.0-beta 的 LibreSpeed 实测：下载 **1854 Mbps**，上传 **1756 Mbps**，延迟 **2.80 ms**，抖动 **0.17 ms**。
+
+![LibreSpeed 测速结果：下载 1854 Mbps，上传 1756 Mbps，延迟 2.80 ms，抖动 0.17 ms](assets/librespeed-0.9.0-beta.png)
 
 ## 下载固件
 
-前往 **[Releases](https://github.com/LeoooChen/PonWRT-TYFZA1/releases)** 下载适用于原生 U-Boot 的固件，版本变化见 [更新日志](RELEASE_NOTES.md)。
+固件下载见 **[GitHub Releases](https://github.com/LeoooChen/PonWRT-TYFZA1/releases)**。自行构建 0.9.0-beta 的步骤见[自行编译](#自行编译)。
 
 | 文件 | 用途 |
 | --- | --- |
 | `sysupgrade.bin` | 原生 U-Boot 首次安装 / OpenWrt 升级 |
-| `SHA256SUMS` | 核对下载文件的 SHA-256 |
+| `tyfza1-telnet-install.tar.gz` | 从原厂系统通过 Telnet 安装到备用系统槽 |
+| `SHA256SUMS` | 校验固件镜像和 Telnet 安装包 |
 
 ## 刷入
 
 ### 1. 安装原生 U-Boot
 
-按 [TYFZA1 U-Boot 安装指南](https://github.com/LeoooChen/U-Boot-TYFZA1#安装)，将单文件安装包传入光猫，执行安装命令后重启。已安装该 U-Boot 的设备直接进入下一步。
+按 [TYFZA1 U-Boot 安装指南](https://github.com/LeoooChen/U-Boot-TYFZA1#安装)安装 U-Boot 1.7。重启前，将安装器生成的 boot 备份复制到电脑或 U 盘。已安装该 U-Boot 的设备直接进入下一步。
 
 ### 2. 进入恢复网页
 
-1. 电脑用网线连接普通千兆 LAN 口，网卡设为自动获取地址。U-Boot 1.6 不启用 2.5G 口。
+1. 电脑用网线连接普通千兆 LAN 口，网卡设为自动获取地址。2.5G 版使用 LAN2、LAN3 或 LAN4。
 2. 断开光猫电源，**按住 Reset 后接通电源**。
-3. 保持按住，直到电脑获得地址并能打开恢复网页，然后松开。
+3. 看到 PON 和 LOS 灯同时亮起后松开 Reset。
 4. 访问 **[http://192.168.0.1](http://192.168.0.1/)**。
 
 恢复服务提供 DHCP；手动设置电脑地址时，使用 `192.168.0.2/24`。
 
 ### 3. 安装固件
 
-1. 使用 U-Boot 1.6 时，先在“OpenWrt 启动配置”中选择对应机型并保存。
+1. 首次刷写前，在“OpenWrt 启动配置”中选择机型并保存：全千兆版选 `conf-1`，2.5G 版选 `conf-0`。
 2. 在“刷机 → 刷写系统”中选择 `sysupgrade.bin`。
 3. 点击“上传并刷写”，等待任务完成。
 4. 点击“启动系统”。
 5. 电脑重新获取地址后，打开 **[http://192.168.1.1](http://192.168.1.1/)** 管理 OpenWrt。
 
-恢复安装会初始化 OpenWrt 配置。0.8.2-beta 全千兆版和 2.5G 版首次启动时迁移工厂数据、移除原厂系统卷并扩容。全千兆版实机 Overlay 容量约 **188.7 MiB**、可用约 **183.8 MiB**；2.5G 版模拟可用约 **191.1 MiB**，实机待测试。
+恢复安装会初始化 OpenWrt 配置。从原厂布局首次启动时，系统将本机工厂数据保存为两份压缩副本，再移除原厂系统卷，将剩余空间分配给 OpenWrt 可写数据卷。
 
 迁移后使用支持 `factory-v1` 的固件升级；恢复旧固件或原厂系统前，需先还原原卷布局。
 
@@ -81,17 +89,19 @@ sysupgrade /tmp/sysupgrade.bin
 
 | 入口 | 配置内容 |
 | --- | --- |
-| **网络 → PON 管理** | 按线路选择 PON 模式，填写运营商要求的认证参数；MAC、SN 等身份项留空时使用本机原厂值 |
-| **网络 → 接口 → WAN** | 设置 DHCP 或 PPPoE、上网 VLAN 和 IPv6；默认业务设备为 `pon0`，VLAN 子设备为 `pon0.VID` |
+| **ONU → 线路与认证** | 按线路选择 PON 模式，填写运营商要求的认证参数；MAC、SN 等身份项留空时使用本机原厂值 |
+| **ONU → 上网配置** | 查看业务接口地址，设置现有 WAN 的 DHCP 或 PPPoE；上网 VLAN 和 IPv6 在「网络 → 接口」配置 |
+| **ONU → IPTV 与组播** | 查看 OLT 下发的组播通道，设置网桥的 IGMP Snooping 和组播查询器 |
+| **ONU → 硬件加速** | 查看转发引擎状态和硬件流数量；开启硬件卸载时同步开启软件卸载 |
+| **网络 → 接口 → 设备** | 在 `pon0` 上创建 802.1Q VLAN（如 `pon0.41`），或选择父接口创建 MAC VLAN 并指定模式 |
 | **网络 → 无线** | 设置 SSID、密码、信道和带宽，启用无线 |
-| **网络 → 防火墙** | 配置软件流量卸载和硬件流量卸载 |
 
 使用 DFS 信道时，无线会先完成 CAC 检测，再开始广播 SSID。系统日志中的 `DFS-CAC-START`、`DFS-CAC-COMPLETED` 和 `AP-ENABLED` 分别对应检测开始、检测完成和 AP 启用。
 
-内置无线驱动支持 AP、Client / STA、Monitor 和 802.11s mesh point，每个射频可运行一个 AP、STA 或 mesh 接口。一个射频作为 STA 连接上级 Wi-Fi、另一个作为 AP，可组成路由式无线中继；不支持同射频 AP＋STA 和四地址 WDS。STA 已接入 CCMP、PE/NI/FE 硬件加速，验收范围见 [STA 实现记录](docs/sta-hardware-offload.md)。mesh 使用 mac80211 的组网、路径转发和软件加密，wpad-mbedtls 提供 SAE；NI/FE 硬件卸载不用于 mesh。mesh 保留 TSF 邻居时钟校正和基于固件速率、发送成功率的 HWMP 度量。STA 与 mesh 的空口建链、互通和吞吐仍待实机验收。
+无线驱动提供 AP、Client（STA）、Monitor 和 802.11s Mesh 模式，每个射频可运行一个 AP、STA 或 Mesh 接口。配置路由式无线中继时，一个频段作为 STA 连接上级 Wi-Fi，另一个频段作为 AP。STA 使用 CCMP 和 PE/NI/FE 硬件加速，见 [STA 实现记录](docs/sta-hardware-offload.md)；Mesh 由 mac80211 转发，使用 SAE 和软件加密。
 
 两种机型的有线接口 `lan1`–`lan4` 均对应机身 LAN1–LAN4 标号；2.5G 版蓝色口为 `lan1`。PON 业务接口为 `pon0`。
-业务 MAC 在启动时从原厂 `ELAN_MAC_ADDR` 读取，自定义值在网络接口中设置。PON 管理中的 ONU MAC 用于 EPON 注册与 OAM。
+业务 MAC 在启动时从原厂 `ELAN_MAC_ADDR` 读取，自定义值在网络接口中设置。「ONU → 线路与认证」中的 ONU MAC 用于 EPON 注册与 OAM。
 保留配置升级时，已有 `lan1`–`lan4` 配置直接按新的机身编号生效。
 首次迁移旧 `ethN` 配置时按硬件端口对应到当前编号；2.5G 版遗留的 `lan5` 引用修正为蓝色口 `lan1`。已迁移设备上的 USB `ethN` 名称保持不变。
 
@@ -104,18 +114,18 @@ apk update
 apk add htop nano iperf3
 ```
 
-常用插件所需的内核模块和运行库随固件预装，涵盖 VPN、SQM、代理、多 WAN 和流量统计。具体项目见[预装依赖清单](port/configs/tyfza1-compat.config)，软件包架构和安装验证见[兼容说明](port/APK_COMPATIBILITY.md)。
+固件内置 SFTP 服务端，可通过 SSH 传输文件；同时预装 MACVLAN 及 VPN、SQM、代理、多 WAN 和流量统计插件所需的模块与运行库。具体项目见[预装依赖清单](port/configs/tyfza1-compat.config)。
 
-RTL9617C 的 Cortex-A55 可运行官方 `aarch64_cortex-a53` 用户态软件；固件已启用该架构，不限制第三方来源。第三方软件可添加其 APK 软件源，或安装本地 `.apk`，沿用官方 APK 的依赖和签名规则。
+RTL9617C 的 Cortex-A55 可运行 `aarch64_cortex-a53` 用户态软件。官方源、第三方源和本地 `.apk` 均使用 APK 的依赖与签名校验；额外的内核模块按 TYFZA1 的内核 ABI 编译。详见[软件包兼容说明](port/APK_COMPATIBILITY.md)。
 
 ## 自行编译
 
 ### GitHub Actions
 
 1. **Fork** 本仓库，在 **Actions** 中启用工作流。
-2. 打开 **Build TYFZA1 firmware → Run workflow**，填写 `release_tag`，例如 `v0.8.0-beta`。
+2. 打开 **Build TYFZA1 firmware → Run workflow**，选择包含 0.9.0-beta 源码的分支，在 `release_tag` 中填写 `v0.9.0-beta`。
 3. 如需自定义软件包，将配置文件提交到仓库，并在 `config_file` 中填写路径。
-4. 重建已发布版本时勾选 `replace_release`。
+4. 重建已有标签时选择该标签对应的提交，并勾选 `replace_release`。
 5. 构建完成后，从 **Releases** 或本次运行的 **Artifacts → firmware-and-build-log** 下载固件。
 
 工作流自动下载编译依赖和运行时文件，并准备 FIT 签名材料。
@@ -152,20 +162,7 @@ sh scripts/package_release.sh sources/openwrt artifacts/release
 - **缓冲回收**：PE1 处理 RPQ 发送完成通知并回收 BID / EQ 缓冲；PE0 按 NI 消费进度回收上行缓冲并补充 RXBD。
 - **硬件分工**：无线芯片负责无线收发与加解密，FE 执行 NAT、VLAN、PPPoE 等流表动作，双 PE 承担无线数据路径处理。
 
-在 LuCI **网络 → 防火墙** 中启用软件流量卸载与硬件流量卸载。实现见 [PE 固件](port/pe/rtl9617c-radio-wd.c)和[无线驱动](port/overlay/target/linux/rtl9617c/files-6.18/drivers/net/wireless/realtek/rtl_ax_ap)。
-
-### 实测表现
-
-测试平台：**TYFZA1、MacBook、5 GHz HE160、Linux 6.18.55**。流量经过真实无线空口及 NI / FE / QM，PON 对端由设备内模拟。下表汇总各工况的最佳平均有效载荷速率，UDP 选取逐包收齐的记录。速率单位为 Gbps；上行指客户端发往 PON，下行反之。
-
-| 协议 | 工况 | 上行 | 下行 | 双向合计 | 重传或丢包（上 / 下） |
-| --- | --- | ---: | ---: | ---: | ---: |
-| TCP | 单向 | 1.553 | 1.558 | — | 1 / 0 次重传 |
-| TCP | 同时双向 | 0.819 | 0.789 | 1.607 | 0 / 0 次重传 |
-| UDP | 单向 | 1.723 | 1.750 | — | 0% / 0% |
-| UDP | 同时双向 | 0.745 | 0.943 | 1.688 | 0% / 0% |
-
-数值、统计窗口及原始记录摘要见[测试记录](manifests/wifi-benchmark-best-20261030.json)。
+首次启动时，系统检测转发引擎并默认启用流量卸载；已有的防火墙卸载设置优先。可在 **ONU → 硬件加速** 中查看或调整。实现见 [PE 固件](port/pe/rtl9617c-radio-wd.c)和[无线驱动](port/overlay/target/linux/rtl9617c/files-6.18/drivers/net/wireless/realtek/rtl_ax_ap)。
 
 ## 参与项目
 

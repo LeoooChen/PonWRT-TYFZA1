@@ -6,8 +6,15 @@
 - 修复运行期暂停失败后无线停发，以及多客户端尾包等待时间不断延长的问题。
 - 改善 RSSI、CFO 有效样本采集，保留发送时间戳和独立请求 ID。
 - 修复 XG-PON/XGS-PON 恢复早期失败后丢失原始使能状态的问题。
+- 修复 IPTV 只使用主组播 GEM 的问题：按 OLT 下发的 IPv4 组播地址范围匹配对应的 GEM 通道，PPPoE 下也执行相同的组播过滤。
 - 完善流量策略回归，区分原厂行为与有意采用的优化策略。
 - 已知问题：本机 UDP 快速发送路径的 IPv4 出站策略兼容性仍待修复。
+
+### LibreSpeed 测速
+
+下载 **1854 Mbps**，上传 **1756 Mbps**，延迟 **2.80 ms**，抖动 **0.17 ms**。
+
+![LibreSpeed 测速结果：下载 1854 Mbps，上传 1756 Mbps，延迟 2.80 ms，抖动 0.17 ms](https://raw.githubusercontent.com/LeoooChen/PonWRT-TYFZA1/main/assets/librespeed-0.9.0-beta.png)
 
 ## v0.8.5-beta
 
