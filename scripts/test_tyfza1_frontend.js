@@ -310,7 +310,8 @@ async function main() {
 	uci.state.values.system = { cpu: { '.name': 'cpu', '.type': 'cpu', frequency: '1000000' } };
 	const cpuOnline = { temperature_mC: 46500, cpu: { available_khz: [400000, 1000000, 1200000], current_khz: 1000000, transition_error: 0, governor: 'userspace' } };
 	let cpuPage = await cpuView.render([null, cpuOnline]);
-	assert.equal(options.frequency.type, 'richlist');
+	assert.equal(options.frequency.type, 'list');
+	assert.deepEqual(options.frequency.values, { '400000': '400 MHz', '1000000': '1000 MHz', '1200000': '1200 MHz（默认）' });
 	assert.match(text(cpuPage), /1000 MHz.*46\.5 °C.*已生效/);
 	rpcResults['luci.tyfza1-system.status'] = { ...cpuOnline, cpu: { ...cpuOnline.cpu, governor: 'schedutil' } };
 	await polling();
