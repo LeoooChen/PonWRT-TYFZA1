@@ -14,7 +14,7 @@
 <p align="center">
   <a href="#下载固件">下载固件</a> ·
   <a href="#刷入">刷入指南</a> ·
-  <a href="#librespeed-测速">LibreSpeed 测速</a> ·
+  <a href="#吞吐实测">吞吐实测</a> ·
   <a href="#wi-fi-硬件加速">Wi-Fi 硬件加速</a> ·
   <a href="RELEASE_NOTES.md">更新日志</a> ·
   <a href="https://github.com/LeoooChen/PonWRT-TYFZA1/issues">问题反馈</a>
@@ -30,11 +30,22 @@
 - **网络配置**：使用 LuCI 管理 PPPoE、VLAN、网桥和防火墙；内置 MACVLAN，可在同一物理接口上创建具有独立 MAC 地址的虚拟接口。
 - **原厂数据保留**：启动时自动读取本机身份、光学校准和无线校准；扩容时将原厂配置与应用数据保存为两份压缩副本。
 
-## LibreSpeed 测速
+## 吞吐实测
 
-0.9.0-beta 的 LibreSpeed 实测：下载 **1854 Mbps**，上传 **1756 Mbps**，延迟 **2.80 ms**，抖动 **0.17 ms**。
+### iperf3 单流吞吐
 
-![LibreSpeed 测速结果：下载 1854 Mbps，上传 1756 Mbps，延迟 2.80 ms，抖动 0.17 ms](assets/librespeed-0.9.0-beta.png)
+Mac 通过 5 GHz Wi-Fi 6（160 MHz）连接运行 0.9.0-beta 的 TYFZA1。每项单向传输 20 秒，取接收端平均速率最高的一次。
+
+| 协议 | 上行 · Mac → TYFZA1（Mbps） | 下行 · TYFZA1 → Mac（Mbps） |
+| :--- | ---: | ---: |
+| TCP | 1704.7 | 1697.9 |
+| UDP | 1901.8 | 1902.4 |
+
+### LibreSpeed 测速
+
+下载 **1854 Mbps** · 上传 **1756 Mbps** · 延迟 **2.80 ms** · 抖动 **0.17 ms**
+
+<a href="assets/librespeed-0.9.0-beta.png"><img src="assets/librespeed-0.9.0-beta.png" width="360" alt="LibreSpeed：下载 1854 Mbps，上传 1756 Mbps，延迟 2.80 ms，抖动 0.17 ms"></a>
 
 ## 下载固件
 

@@ -10,11 +10,20 @@
 - 完善流量策略回归，区分原厂行为与有意采用的优化策略。
 - 已知问题：本机 UDP 快速发送路径的 IPv4 出站策略兼容性仍待修复。
 
+### iperf3 单流吞吐
+
+Mac 通过 5 GHz Wi-Fi 6（160 MHz）连接 TYFZA1。每项单向传输 20 秒，取接收端平均速率最高的一次。
+
+| 协议 | 上行 · Mac → TYFZA1（Mbps） | 下行 · TYFZA1 → Mac（Mbps） |
+| :--- | ---: | ---: |
+| TCP | 1704.7 | 1697.9 |
+| UDP | 1901.8 | 1902.4 |
+
 ### LibreSpeed 测速
 
-下载 **1854 Mbps**，上传 **1756 Mbps**，延迟 **2.80 ms**，抖动 **0.17 ms**。
+下载 **1854 Mbps** · 上传 **1756 Mbps** · 延迟 **2.80 ms** · 抖动 **0.17 ms**
 
-![LibreSpeed 测速结果：下载 1854 Mbps，上传 1756 Mbps，延迟 2.80 ms，抖动 0.17 ms](https://raw.githubusercontent.com/LeoooChen/PonWRT-TYFZA1/main/assets/librespeed-0.9.0-beta.png)
+<a href="https://raw.githubusercontent.com/LeoooChen/PonWRT-TYFZA1/main/assets/librespeed-0.9.0-beta.png"><img src="https://raw.githubusercontent.com/LeoooChen/PonWRT-TYFZA1/main/assets/librespeed-0.9.0-beta.png" width="360" alt="LibreSpeed：下载 1854 Mbps，上传 1756 Mbps，延迟 2.80 ms，抖动 0.17 ms"></a>
 
 ## v0.8.5-beta
 
