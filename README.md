@@ -43,9 +43,9 @@ Mac 通过 5 GHz Wi-Fi 6（160 MHz）连接运行 0.9.0-beta 的 TYFZA1。每项
 
 ### LibreSpeed 测速
 
-下载 **1854 Mbps** · 上传 **1756 Mbps** · 延迟 **2.80 ms** · 抖动 **0.17 ms**
+下载 **1848 Mbps** · 上传 **1825 Mbps** · 延迟 **2.80 ms** · 抖动 **0.10 ms**
 
-<a href="assets/librespeed-0.9.0-beta.png"><img src="assets/librespeed-0.9.0-beta.png" width="360" alt="LibreSpeed：下载 1854 Mbps，上传 1756 Mbps，延迟 2.80 ms，抖动 0.17 ms"></a>
+<a href="assets/librespeed-0.9.0-beta.png"><img src="assets/librespeed-0.9.0-beta.png" width="360" alt="LibreSpeed：下载 1848 Mbps，上传 1825 Mbps，延迟 2.80 ms，抖动 0.10 ms"></a>
 
 ## 下载固件
 
