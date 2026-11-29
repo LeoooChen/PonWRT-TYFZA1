@@ -10,14 +10,18 @@ import re
 import shlex
 import shutil
 import subprocess
+import sys
 import tarfile
 import tempfile
 
 root = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(root / 'port/tools'))
+from project_paths import kernel_directory
+
 tree = root / 'sources/openwrt'
 ucode = tree / 'staging_dir/hostpkg/bin/ucode'
 apk = tree / 'staging_dir/host/bin/apk'
-kernel = tree / 'build_dir/target-aarch64_cortex-a55_musl/linux-rtl9617c_generic/linux-6.18.55'
+kernel = kernel_directory(tree)
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--rootfs', type=Path, default=tree / 'build_dir/target-aarch64_cortex-a55_musl/root-rtl9617c')
 args = parser.parse_args()

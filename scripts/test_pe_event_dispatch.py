@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise production shared-timer dispatch for RX-only and TX events."""
+"""Exercise production shared-soft-IRQ dispatch for RX-only and TX events."""
 import argparse
 from pathlib import Path
 import subprocess
@@ -30,8 +30,8 @@ struct rtl_ax_rx { unsigned id; struct { unsigned char *memory; bool attached; }
 struct rtl_ax_tx { struct { unsigned char *memory; } pe;
  struct rtl_ax_rx *rx; unsigned key_flush_wait; struct { unsigned ps_work; } ni; };
 static struct rtl_ax_tx *pe_event_radios[2];
-static unsigned char timer[36];
-static void *pe_event_timer = timer;
+static unsigned char softirq[4];
+static void *pe_event_soft = softirq;
 static unsigned pe_event_interrupts, rx_wake[2], tx_wake[2], ps[2];
 static bool inject;
 static u32 get_unaligned_le32(const void *p) { u32 v; memcpy(&v,p,4); return v; }
@@ -42,6 +42,7 @@ static void put_unaligned_le32(u32 v,void *p) {
  }
 }
 static void writel(u32 v,void *p) { put_unaligned_le32(v,p); }
+static u32 readl(const void *p) { return get_unaligned_le32(p); }
 static void rtl_ax_rx_pe_wake(struct rtl_ax_rx *rx) { rx_wake[rx->id]++; }
 static void wake_up_all(unsigned *p) { tx_wake[*p]++; }
 static void schedule_work(unsigned *p) { ps[*p]++; }
@@ -64,7 +65,7 @@ int main(void) {
  assert(get_unaligned_le32(rx_memory[0]+0x2108)==1);
  assert(rx_wake[0]==1 && rx_wake[1]==0);
  assert(ps[0]==0 && ps[1]==0); /* RX-only event must not queue either TX scan. */
- pe_event_interrupt(0,0); /* A latched timer with no new generation. */
+ pe_event_interrupt(0,0); /* A latched soft IRQ with no new generation. */
  assert(rx_wake[0]==1 && rx_wake[1]==0);
  record(0,8,7); pe_event_interrupt(0,0);
  assert(ps[0]==1 && ps[1]==0);
@@ -82,8 +83,8 @@ int main(void) {
  pe_event_radios[1]=0; record(0,3,2); pe_event_interrupt(0,0); assert(ps[0]==6);
  assert(tx_wake[0]==7 && rx_wake[0]==7);
  assert(tx_wake[1]==2 && rx_wake[1]==2);
- assert(get_unaligned_le32(timer+4)==0 && get_unaligned_le32(timer+12)==0 &&
-        get_unaligned_le32(timer+20)==1);
+ put_unaligned_le32(1,softirq); pe_event_interrupt(0,0);
+ assert(get_unaligned_le32(softirq)==0);
 }
 '''
 with tempfile.TemporaryDirectory(prefix='pe-event-dispatch-') as tmp:

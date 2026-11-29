@@ -108,7 +108,7 @@ static int rtl_i2c_probe(struct platform_device *pdev)
 	struct rtl9617c_i2c *i2c;
 	struct clk *clock;
 	u32 frequency = 100000, prescale;
-	unsigned long rate;
+	unsigned long rate, divider;
 
 	i2c = devm_kzalloc(dev, sizeof(*i2c), GFP_KERNEL);
 	if (!i2c)
@@ -121,9 +121,12 @@ static int rtl_i2c_probe(struct platform_device *pdev)
 		return PTR_ERR(clock);
 	rate = clk_get_rate(clock);
 	device_property_read_u32(dev, "clock-frequency", &frequency);
-	if (!frequency || rate < 5UL * frequency || rate / (5UL * frequency) > 65536)
+	if (!frequency || !rate)
 		return -EINVAL;
-	prescale = rate / (5UL * frequency) - 1;
+	divider = DIV_ROUND_UP(rate, 5ULL * frequency);
+	if (divider > 65536)
+		return -EINVAL;
+	prescale = divider - 1;
 	writel(BIT(1), i2c->base + BIW_CFG);
 	usleep_range(1000, 2000);
 	writel(prescale << 16 | BIT(0), i2c->base + BIW_CFG);
@@ -136,7 +139,8 @@ static int rtl_i2c_probe(struct platform_device *pdev)
 	strscpy(i2c->adapter.name, "RTL9617C BIW I2C", sizeof(i2c->adapter.name));
 	i2c_set_adapdata(&i2c->adapter, i2c);
 	platform_set_drvdata(pdev, i2c);
-	dev_info(dev, "native BIW adapter, %u Hz, APB %lu Hz, prescale %u\n", frequency, rate, prescale);
+	dev_info(dev, "native BIW adapter, %lu Hz, APB %lu Hz, prescale %u\n",
+		 rate / (5UL * divider), rate, prescale);
 	return devm_i2c_add_adapter(dev, &i2c->adapter);
 }
 

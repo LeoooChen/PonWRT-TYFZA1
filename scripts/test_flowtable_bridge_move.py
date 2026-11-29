@@ -5,11 +5,15 @@ import argparse
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 
 root = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(root / 'port/tools'))
+from project_paths import kernel_directory
+
 parser = argparse.ArgumentParser(description=__doc__)
-parser.add_argument('--kernel', type=Path, default=root / 'sources/openwrt/build_dir/target-aarch64_cortex-a55_musl/linux-rtl9617c_generic/linux-6.18.55')
+parser.add_argument('--kernel', type=Path)
 parser.add_argument('--before', action='store_true')
 args = parser.parse_args()
 
@@ -151,7 +155,7 @@ int main(void){
 '''
 with tempfile.TemporaryDirectory(prefix='flowtable-roam-') as directory:
     work = Path(directory)
-    kernel = args.kernel
+    kernel = args.kernel or kernel_directory(root / 'sources/openwrt')
     if args.before:
         patch = root / 'port/overlay/target/linux/rtl9617c/patches-6.18/216-flowtable-bridge-move.patch'
         for name in re.findall(r'^\+\+\+ b/(.+)$', patch.read_text(), re.M):

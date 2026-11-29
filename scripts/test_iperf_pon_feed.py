@@ -60,7 +60,7 @@ static u32 eqregs[64];static void *eq_monitor;static unsigned output_eq;
 static u64 data_packets,control_packets,data_bytes,stops,wakes,doorbells;
 static u64 data_prepare_ns,payload_copy_ns,stream_packets[4];
 static u64 invalid_packets;
-static bool udp;
+static bool udp,profile;
 static bool pending;
 static unsigned control_transmits;
 static struct iphdr *ip_hdr(struct sk_buff *s){return &ip;}
@@ -83,7 +83,8 @@ static void put_unaligned(__sum16 sum,void *p){memcpy(p,&sum,2);}
 static void dev_kfree_skb_any(struct sk_buff *s){s->consumed=true;}
 static u32 readl(const void *p){u32 x;memcpy(&x,p,4);return x;}
 static void writel(u32 x,void *p){memcpy(p,&x,4);}
-static u64 ktime_get_ns(void){static u64 x;return ++x;}
+static u64 clock_reads;
+static u64 ktime_get_ns(void){return ++clock_reads;}
 static u64 ns_to_ktime(u64 x){return x;}
 static void hrtimer_start(struct hrtimer *t,u64 n,int mode){t->armed=1;}
 static void hrtimer_forward_now(struct hrtimer *t,u64 n){}
@@ -100,7 +101,8 @@ static void put_unaligned_le32(u32 x,void *p){u8 *b=p;for(unsigned i=0;i<4;i++)b
 '''
 
 checks = r'''
-int main(void){
+int main(int argc,char **argv){
+ profile=argc>1;
  u8 packet[1506],held[2][1536];unsigned held_slot[2]={0};bool have_held=false;
  memory=calloc(1024,1536+8);assert(memory);
  memcpy(bridge->dev_addr,"\x98\x1e\x89\x61\x68\xd0",6);
@@ -174,17 +176,17 @@ int main(void){
  tcp.syn=tcp.fin=tcp.rst=false;udp=false;ip.protocol=6;
  for(unsigned eq=6;eq<=7;eq++){
   output_eq=eq;eq_monitor=eqregs;writel(producer,vp+0x1c);
-  writel(130,eq_monitor+eq*16);
+  writel(578,eq_monitor+eq*16);
   assert(room()==2);
   u64 before=doorbells;
   struct sk_buff data={.protocol=htons(ETH_P_IP),.len=sizeof(packet),.data=packet};
   assert(transmit(&data,feed)==NETDEV_TX_OK && data.consumed && pending);
-  writel(128,eq_monitor+eq*16);
+  writel(576,eq_monitor+eq*16);
   struct sk_buff blocked={.protocol=htons(ETH_P_IP),.len=sizeof(packet),.data=packet};
   assert(transmit(&blocked,feed)==NETDEV_TX_BUSY && !blocked.consumed);
   assert(!pending && doorbells==before+1 && readl(vp+0x18)==producer);
   assert(tick(&timer)==HRTIMER_RESTART);
-  writel(producer,vp+0x1c);writel(129,eq_monitor+eq*16);
+  writel(producer,vp+0x1c);writel(577,eq_monitor+eq*16);
   assert(tick(&timer)==HRTIMER_NORESTART && room()==1);
  }
  eq_monitor=NULL;assert(room()==61);
@@ -217,6 +219,8 @@ int main(void){
  fragment.csum_start=34;fragment.csum_offset=66;assert(copy_payload(&fragment,out)==-EINVAL);
  fragment.csum_offset=6;fragment.unreadable=true;assert(copy_payload(&fragment,out)==-EFAULT);
  assert(checksum_reads==prior);
+ assert(profile ? clock_reads && data_prepare_ns && payload_copy_ns :
+                   !clock_reads && !data_prepare_ns && !payload_copy_ns);
  free(memory);
 }
 '''
@@ -261,4 +265,5 @@ with tempfile.TemporaryDirectory(prefix='pon-tcp-feed-') as directory:
     subprocess.run(['cc', '-std=gnu11', '-O1', '-g', '-fsanitize=address,undefined',
                     str(path / 'test.c'), '-o', str(path / 'test')], check=True)
     subprocess.run([str(path / 'test')], check=True)
-print('iperf feed: TCP/UDP selection, checksum, bounds, ring wrap, backpressure and control publication passed')
+    subprocess.run([str(path / 'test'), 'profile'], check=True)
+print('iperf feed: both timing modes preserve TCP/UDP payloads, checksums, ring wrap, PS-safe backpressure and publication; default makes no clock reads')

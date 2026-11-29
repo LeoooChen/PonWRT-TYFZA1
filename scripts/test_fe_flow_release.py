@@ -76,7 +76,7 @@ struct rtl_fe {
 };
 #define system_wq 0
 #define HZ 100
-static void mod_delayed_work(int queue,struct delayed_work *work,unsigned int delay){assert(queue==0 && delay==HZ);work->queued++;}
+static bool queue_delayed_work(int queue,struct delayed_work *work,unsigned int delay){assert(queue==0 && delay==HZ);if(work->queued)return false;work->queued++;return true;}
 static void mutex_lock(int *lock){assert(!*lock);*lock=1;}
 static void mutex_unlock(int *lock){assert(*lock);*lock=0;}
 static unsigned int fe_read(void *context,unsigned int reg){return ((struct rtl_fe *)context)->registers[reg/4];}
@@ -150,7 +150,7 @@ int main(void){
  assert(test_bit(65344,fe.hashes) && test_bit(30,fe.counters));
  assert(!((u32 *)fe.memory)[65344]);
  port->bindings=1;
- assert(b->deleting && fe.cleanup_work.queued==3);
+ assert(b->deleting && fe.cleanup_work.queued==1);
  assert(fe.retries.next==&b->retry && b->retry.next==&fe.retries);
  fe_cleanup_work(&fe.cleanup_work.work);
  fe_collect_ports(&fe);assert(fe.ports.next==&port->list);

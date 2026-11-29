@@ -5,10 +5,17 @@
  * entries measure hits over four original HZ100 ticks (40ms). Each execution
  * owner keeps its own counters; the host combines equal keys at observation. */
 struct rtl_ax_traffic_flow {
-	unsigned int key[2], hits, last_hits, time, average, valid, reserved;
+	unsigned int key[2], hits, last_hits, time, average, valid, time_high;
 };
+
+static inline unsigned long long rtl_ax_traffic_flow_age(const struct rtl_ax_traffic_flow *flow,
+	unsigned long long now)
+{
+	return now - ((unsigned long long)flow->time_high << 32 | flow->time);
+}
+
 static inline void rtl_ax_traffic_flow_hit(struct rtl_ax_traffic_flow table[8],
-	unsigned int low, unsigned int high, unsigned int now, unsigned int packets)
+	unsigned int low, unsigned int high, unsigned long long now, unsigned int packets)
 {
 	struct rtl_ax_traffic_flow *flow = 0;
 	unsigned int minimum = 400;
@@ -19,7 +26,7 @@ static inline void rtl_ax_traffic_flow_hit(struct rtl_ax_traffic_flow table[8],
 	}
 	if (!flow) {
 		for (unsigned int i = 0; i < 8; i++) {
-			if (!table[i].valid || (unsigned int)(now - table[i].time) > 80000) {
+			if (!table[i].valid || rtl_ax_traffic_flow_age(&table[i], now) > 80000) {
 				flow = &table[i]; break;
 			}
 			if (table[i].average && table[i].average < minimum) {
@@ -29,10 +36,10 @@ static inline void rtl_ax_traffic_flow_hit(struct rtl_ax_traffic_flow table[8],
 		if (!flow) return;
 		flow->key[0] = low; flow->key[1] = high;
 		flow->hits = flow->last_hits = flow->average = 0;
-		flow->time = now; flow->valid = 1;
+		flow->time = now; flow->time_high = now >> 32; flow->valid = 1;
 	}
 	flow->hits += packets;
-	unsigned int elapsed = now - flow->time;
+	unsigned long long elapsed = rtl_ax_traffic_flow_age(flow, now);
 	if (elapsed >= 40000) {
 		flow->average = flow->hits - flow->last_hits;
 		if (elapsed >= 120000) flow->average = 1;
@@ -40,7 +47,7 @@ static inline void rtl_ax_traffic_flow_hit(struct rtl_ax_traffic_flow table[8],
 			flow->average >>= 1;
 			if (!flow->average) flow->average = 1;
 		}
-		flow->last_hits = flow->hits; flow->time = now;
+		flow->last_hits = flow->hits; flow->time = now; flow->time_high = now >> 32;
 	}
 }
 #endif

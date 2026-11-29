@@ -1,5 +1,11 @@
 // SPDX-License-Identifier: GPL-2.0-only
 // USB wiring and calibration from TYFZA1 stock conf-1/fdt@1.
+&{/} {
+	aliases {
+		tyfza1-usb0 = &usb;
+	};
+};
+
 &{/soc} {
 	usbphy: usb-phy@f432b020 {
 		compatible = "realtek,rtl9617c-usb-phy";

@@ -23,10 +23,12 @@ with tempfile.TemporaryDirectory(prefix='timezone-', dir=root / 'artifacts') as 
     wrapper.chmod(0o755)
     env = dict(os.environ, PATH=str(work) + ':' + os.environ['PATH'])
     for zone, tz, expected in [
-        ('UTC', 'GMT0', ('Asia/Shanghai', 'CST-8')),
+        ('UTC', 'GMT0', ('UTC', 'GMT0')),
         ('', '', ('Asia/Shanghai', 'CST-8')),
-        ('Asia/Shanghai', 'GMT0', ('Asia/Shanghai', 'CST-8')),
-        ('UTC', 'CST-8', ('Asia/Shanghai', 'CST-8')),
+        ('Asia/Shanghai', 'GMT0', ('Asia/Shanghai', 'GMT0')),
+        ('UTC', 'CST-8', ('UTC', 'CST-8')),
+        ('', 'GMT0', ('', 'GMT0')),
+        ('UTC', '', ('UTC', '')),
         ('Asia/Shanghai', 'CST-8', ('Asia/Shanghai', 'CST-8')),
         ('Europe/Berlin', 'CET-1CEST,M3.5.0,M10.5.0/3', ('Europe/Berlin', 'CET-1CEST,M3.5.0,M10.5.0/3')),
         ('Etc/UTC', 'UTC0', ('Etc/UTC', 'UTC0')),
@@ -39,7 +41,8 @@ with tempfile.TemporaryDirectory(prefix='timezone-', dir=root / 'artifacts') as 
             "config timeserver 'ntp'\n option enabled '0'\n list server 'time.example.test'\n")
         subprocess.run(['sh', str(source)], env=env, check=True)
         def get(name):
-            return subprocess.check_output(cli + ['get', 'system.' + name], text=True).strip()
+            return subprocess.run(cli + ['-q', 'get', 'system.' + name], text=True,
+                                  capture_output=True).stdout.strip()
         assert (get('@system[0].zonename'), get('@system[0].timezone')) == expected
         assert get('@system[0].hostname') == 'KeepMe'
         assert get('ntp.enabled') == '0' and get('ntp.server') == 'time.example.test'
@@ -47,4 +50,4 @@ with tempfile.TemporaryDirectory(prefix='timezone-', dir=root / 'artifacts') as 
         subprocess.run(['sh', str(source)], env=env, check=True)
         assert before == (config / 'system').read_bytes()
     assert subprocess.check_output(['date', '-d', '@0', '+%H:%M %z'], env=dict(os.environ, TZ='CST-8'), text=True).strip() == '08:00 +0800'
-print('Timezone: defaults and partial Shanghai settings migrate; custom zones, NTP and hostname survive; repeat is idempotent; UTC+8 verified.')
+print('Timezone: blank pairs get the default; explicit and partial settings survive; UTC+8 verified.')

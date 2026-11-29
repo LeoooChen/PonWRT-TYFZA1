@@ -104,8 +104,11 @@ export LD_LIBRARY_PATH=${IPERF_LIB_DIR:-$BASE}
 "$iperf" -s -B 198.18.255.1 -p 5206 -D -I "$STATE/iperf.pid" --logfile "$STATE/iperf.log"
 for attempt in 1 2 3 4 5; do [ -s "$STATE/iperf.pid" ] && break; sleep 1; done
 [ -s "$STATE/iperf.pid" ] && kill -0 "$(cat "$STATE/iperf.pid")"
-if [ -n "${IPERF_CPU_MASK:-}" ]; then
-	taskset -p "$IPERF_CPU_MASK" "$(cat "$STATE/iperf.pid")" >/dev/null
+# NI polling owns CPU2 and UDP RPS uses CPU1/3. Keep the test consumer
+# separate: migrating onto RPS caused socket drops even below line rate.
+iperf_cpu_mask=${IPERF_CPU_MASK-1}
+if [ -n "$iperf_cpu_mask" ]; then
+	taskset -p "$iperf_cpu_mask" "$(cat "$STATE/iperf.pid")" >/dev/null
 fi
 cat "$STATE/iperf.pid" > /sys/module/iperf_pon_feed/parameters/server_pid
 trap - EXIT HUP INT TERM

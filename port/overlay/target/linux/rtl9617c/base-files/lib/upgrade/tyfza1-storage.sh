@@ -1,6 +1,35 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0-only
 
+tyfza1_parse_slot() {
+	printf '%s\n' "$1" | awk '
+		{
+			while (length($0)) {
+				sub(/^[[:space:]]+/, "")
+				if ($0 == "") break
+				if (!match($0, /^([^"[:space:]]|"[^"]*")+/)) {
+					invalid = 1
+					exit
+				}
+				arg = substr($0, 1, RLENGTH)
+				$0 = substr($0, RLENGTH + 1)
+				if (arg == "--") break
+				if (arg !~ /^tyfza1[.]slot=/) continue
+				if (arg !~ /^tyfza1[.]slot=[01]$/ || (slot != "" && slot != arg)) {
+					invalid = 1
+					exit
+				}
+				slot = arg
+			}
+		}
+		END { if (invalid || slot == "") exit 1; print substr(slot, length(slot)) }'
+}
+
+tyfza1_boot_slot() {
+	local cmdline
+	read -r cmdline < /proc/cmdline && tyfza1_parse_slot "$cmdline"
+}
+
 tyfza1_find_volume() {
 	local path
 	for path in /sys/class/ubi/"$1"_*/name; do
@@ -11,6 +40,18 @@ tyfza1_find_volume() {
 		return 0
 	done
 	return 1
+}
+
+tyfza1_kernel_fits() {
+	local path="/sys/class/ubi/$1" bytes="$2" reserved leb capacity
+	reserved=$(cat "$path/reserved_ebs") || return 1
+	leb=$(cat "$path/usable_eb_size") || return 1
+	capacity=$((reserved * leb))
+	[ "$capacity" -le 6291456 ] || capacity=6291456
+	[ "$bytes" -gt 0 ] && [ "$bytes" -le "$capacity" ] || {
+		echo "Kernel image is $bytes bytes; $1 accepts 1 to $capacity bytes" >&2
+		return 1
+	}
 }
 
 # Only the selected OpenWrt root and rootfs_data participate in allocation.

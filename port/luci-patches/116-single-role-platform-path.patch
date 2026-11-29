@@ -1,0 +1,13 @@
+--- a/modules/luci-base/root/usr/share/rpcd/ucode/luci
++++ b/modules/luci-base/root/usr/share/rpcd/ucode/luci
+@@ -311,6 +311,10 @@
+ 				'wps',
+ 			];
+ 
++			for (let path in keys(result.wifi_single_role)) {
++				if (basename(readlink('/sys/devices/platform/' + path + '/driver') || '') == 'rtl_ax_ap')
++					result.wifi_single_role['platform/' + path] = true;
++			}
+ 			if (access('/usr/sbin/hostapd')) {
+ 				result.hostapd = { cli: access('/usr/sbin/hostapd_cli') == true };
+ 

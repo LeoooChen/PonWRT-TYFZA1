@@ -1,0 +1,146 @@
+--- a/net/mac80211/tx.c
++++ b/net/mac80211/tx.c
+@@ -30,6 +30,8 @@
+ #include <net/fq_impl.h>
+ #include <net/sock.h>
+ #include <net/gso.h>
++#include <net/ip.h>
++#include <net/tcp.h>
+ 
+ #include "ieee80211_i.h"
+ #include "driver-ops.h"
+@@ -3462,6 +3464,88 @@
+ 	return true;
+ }
+ 
++#ifdef CONFIG_ARCH_RTL9617C
++static bool ieee80211_coalesce_pure_tcp_ack(const struct ieee80211_fast_tx *fast_tx,
++					    struct sk_buff *head,
++					    const struct sk_buff *skb)
++{
++	unsigned int head_off = fast_tx->hdr_len + 2;
++	unsigned int ip_len;
++	const struct iphdr *ip_new;
++	const struct tcphdr *th_new;
++	struct iphdr *ip_old;
++	struct tcphdr *th_old;
++	u8 flags_old, flags_new;
++	s32 ack_diff;
++
++	if (skb->len < ETH_HLEN + sizeof(*ip_new) + sizeof(*th_new) ||
++	    skb->len > ETH_HLEN + 60 || skb_is_nonlinear(skb) ||
++	    skb_is_nonlinear(head) || skb_has_frag_list(skb) ||
++	    skb_has_frag_list(head) || skb_cloned(head) || skb_shared(head) ||
++	    skb_shinfo(skb)->tx_flags || skb_shinfo(head)->tx_flags ||
++	    (IEEE80211_SKB_CB(head)->flags & IEEE80211_TX_CTL_REQ_TX_STATUS) ||
++	    skb->ip_summed != head->ip_summed ||
++	    (skb->ip_summed != CHECKSUM_NONE && skb->ip_summed != CHECKSUM_PARTIAL) ||
++	    (IEEE80211_SKB_CB(head)->control.flags & IEEE80211_TX_CTRL_AMSDU))
++		return false;
++
++	ip_len = skb->len - ETH_HLEN;
++	if (head->len != head_off + ip_len ||
++	    get_unaligned_be16(skb->data + 12) != ETH_P_IP ||
++	    get_unaligned_be16(head->data + fast_tx->hdr_len) != ETH_P_IP)
++		return false;
++
++	ip_old = (struct iphdr *)(head->data + head_off);
++	ip_new = (const struct iphdr *)(skb->data + ETH_HLEN);
++	if (ip_old->version != 4 || ip_old->ihl != 5 || ip_old->protocol != IPPROTO_TCP ||
++	    ip_new->version != 4 || ip_new->ihl != 5 || ip_new->protocol != IPPROTO_TCP ||
++	    (ip_old->frag_off & htons(IP_MF | IP_OFFSET)) ||
++	    (ip_new->frag_off & htons(IP_MF | IP_OFFSET)) ||
++	    ntohs(ip_old->tot_len) != ip_len || ntohs(ip_new->tot_len) != ip_len ||
++	    ip_old->saddr != ip_new->saddr || ip_old->daddr != ip_new->daddr ||
++	    ip_old->tos != ip_new->tos)
++		return false;
++
++	th_old = (struct tcphdr *)(ip_old + 1);
++	th_new = (const struct tcphdr *)(ip_new + 1);
++	if (th_old->source != th_new->source || th_old->dest != th_new->dest ||
++	    th_old->seq != th_new->seq || th_old->doff != th_new->doff ||
++	    (((const u8 *)th_old)[12] & 0x0f) || (((const u8 *)th_new)[12] & 0x0f) ||
++	    sizeof(*ip_new) + th_new->doff * 4 != ip_len)
++		return false;
++
++	if (skb->ip_summed == CHECKSUM_PARTIAL &&
++	    (head->csum_offset != offsetof(struct tcphdr, check) ||
++	     skb->csum_offset != offsetof(struct tcphdr, check) ||
++	     skb_checksum_start(head) != (const unsigned char *)th_old ||
++	     skb_checksum_start(skb) != (const unsigned char *)th_new))
++		return false;
++
++	flags_old = ((const u8 *)th_old)[13];
++	flags_new = ((const u8 *)th_new)[13];
++	if (flags_old != TCPHDR_ACK || flags_new != TCPHDR_ACK)
++		return false;
++
++	if (th_new->doff != 5) {
++		const u8 *opt_old = (const u8 *)(th_old + 1);
++		const u8 *opt_new = (const u8 *)(th_new + 1);
++
++		if (th_new->doff != 8 ||
++		    opt_old[0] != 1 || opt_old[1] != 1 || opt_old[2] != 8 || opt_old[3] != 10 ||
++		    opt_new[0] != 1 || opt_new[1] != 1 || opt_new[2] != 8 || opt_new[3] != 10)
++			return false;
++	}
++
++	ack_diff = (s32)(ntohl(th_new->ack_seq) - ntohl(th_old->ack_seq));
++	if (ack_diff < 0 ||
++	    (ack_diff == 0 && ntohs(th_new->window) <= ntohs(th_old->window)))
++		return false;
++
++	memcpy(ip_old, ip_new, ip_len);
++	return true;
++}
++#endif
++
+ static bool ieee80211_amsdu_aggregate(struct ieee80211_sub_if_data *sdata,
+ 				      struct sta_info *sta,
+ 				      struct ieee80211_fast_tx *fast_tx,
+@@ -3485,6 +3569,7 @@
+ 	__be16 len;
+ 	void *data;
+ 	bool ret = false;
++	bool coalesced = false;
+ 	unsigned int orig_len;
+ 	int n = 2, nfrags, pad = 0;
+ 	u16 hdrlen;
+@@ -3516,6 +3601,13 @@
+ 		max_amsdu_len = min_t(int, max_amsdu_len,
+ 				      sta->sta.cur->max_tid_amsdu_len[tid]);
+ 
++#ifdef CONFIG_ARCH_RTL9617C
++	/* Linearize only page-crossing segments so seven TCP subframes stay
++	 * within the 14-fragment hardware WP descriptor limit. */
++	if (max_frags && skb_shinfo(skb)->nr_frags > 1 && skb->len <= 1600)
++		skb_linearize(skb);
++#endif
++
+ 	flow_idx = fq_flow_idx(fq, skb);
+ 
+ 	spin_lock_bh(&fq->lock);
+@@ -3530,6 +3622,14 @@
+ 	if (!head || skb_is_gso(head))
+ 		goto out;
+ 
++#ifdef CONFIG_ARCH_RTL9617C
++	if (ieee80211_coalesce_pure_tcp_ack(fast_tx, head, skb)) {
++		coalesced = true;
++		ret = true;
++		goto out;
++	}
++#endif
++
+ 	orig_truesize = head->truesize;
+ 	orig_len = head->len;
+ 
+@@ -3605,6 +3705,8 @@
+ out:
+ 	spin_unlock_bh(&fq->lock);
+ 
++	if (coalesced)
++		consume_skb(skb);
+ 	return ret;
+ }
+ 

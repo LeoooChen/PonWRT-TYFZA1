@@ -125,7 +125,7 @@
 +	ubus_defer_request(ctx, req, &scan->req);
 +	rpc_scan_active = scan;
 +	uloop_process_add(&scan->process);
-+	uloop_timeout_set(&scan->timeout, 30000);
++	uloop_timeout_set(&scan->timeout, 18000);
 +	return UBUS_STATUS_OK;
 +}
 +

@@ -74,6 +74,23 @@ function wifi_leds() {
 	}
 }
 
+function epon_pattern(link, now) {
+	if (link.enabled != '1' || !link.registered_mask) return 0;
+	let mask = int(link.registered_mask, 16);
+	if (!mask) return 0;
+	let stable = false;
+	for (let llid = 0; llid < 32; llid++) {
+		if (!(mask & (1 << llid))) continue;
+		let text = readfile('/var/run/pon-oam/llid-' + llid + '.json');
+		if (text == null) continue;
+		let oam = json(text);
+		if (!live(oam, now) || !oam.registered) continue;
+		if (oam.auth_state == 'rejected') return 250;
+		if (oam.discovery_stable) stable = true;
+	}
+	return stable ? 1 : 250;
+}
+
 // A null entry retains the previous pattern, as the stock event handler does.
 const itu_patterns = { O1: 0, O2: 250, O23: 250, O4: 250, O5: 250, O7: 0 };
 const gpon_states = ['O1', 'O2', 'O3', 'O4', 'O5', 'O6', 'O7'];
@@ -95,23 +112,7 @@ while (true) {
 	// Original blink-rate 256 converts to 12 ticks at HZ=100 (120 ms).
 	pattern('LED_LOS', link.los == '1' ? 120 : 0);
 	if (index(mode, 'epon') == 0) {
-		let registered = link.enabled == '1' && link.registered == '1';
-		let key = mode + ':' + registered;
-		if (key != line_key) {
-			current = registered ? 1 : 0;
-			line_key = key;
-			auth_key = null;
-		}
-		if (registered) {
-			let text = readfile('/var/run/pon-oam/llid-0.json');
-			let oam = text == null ? null : json(text);
-			if (live(oam, now) && oam.registered) {
-				current = oam.auth_state == 'accepted' ? 1 :
-					oam.auth_state == 'rejected' ? 250 : oam.discovery_stable ? 1 : 250;
-			} else {
-				current = 250;
-			}
-		}
+		current = epon_pattern(link, now);
 	} else {
 		let state = (mode == 'gpon' ? gpon_states : xgtc_states)[+link.state];
 		let key = mode + ':' + link.enabled + ':' + session + ':' + state;

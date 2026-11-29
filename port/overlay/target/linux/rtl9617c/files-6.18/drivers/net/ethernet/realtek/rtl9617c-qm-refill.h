@@ -2,7 +2,7 @@
 #ifndef RTL9617C_QM_REFILL_H
 #define RTL9617C_QM_REFILL_H
 
-#define RTL_QM_REFILL_SIZE 256
+#define RTL_QM_REFILL_SIZE 512
 struct rtl_qm_refill {
 	unsigned int address[2][RTL_QM_REFILL_SIZE];
 	unsigned int head[2], count[2], pending;

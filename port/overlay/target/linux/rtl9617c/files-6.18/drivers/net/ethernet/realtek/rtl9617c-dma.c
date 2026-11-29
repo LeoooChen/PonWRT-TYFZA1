@@ -170,7 +170,6 @@ netdev_tx_t rtl_dma_tx_frame(struct rtl_dma_tx *tx, struct sk_buff *skb,
 		return NETDEV_TX_BUSY;
 	}
 	/* Native LSO parameters + Header A, with both checksum engines disabled. */
-	memset(tx->memory + offset, 0, length + 16);
 	put_unaligned_le32(0, tx->memory + offset);
 	put_unaligned_le32(length, tx->memory + offset + 4);
 	put_unaligned_le32(high, tx->memory + offset + 8);
@@ -180,6 +179,9 @@ netdev_tx_t rtl_dma_tx_frame(struct rtl_dma_tx *tx, struct sk_buff *skb,
 	if (prefix)
 		memcpy(tx->memory + offset + 16, frame->prefix, prefix);
 	skb_copy_bits(skb, 0, tx->memory + offset + 16 + prefix, skb->len);
+	if (length > prefix + skb->len)
+		memset(tx->memory + offset + 16 + prefix + skb->len, 0,
+		       length - prefix - skb->len);
 	tx->descriptors[tx->write].address = cpu_to_le32(tx->memory_dma + offset);
 	tx->descriptors[tx->write].control = cpu_to_le32(0x61000002U | ((length + 16) << 8));
 	tx->lengths[tx->write] = skb->len;

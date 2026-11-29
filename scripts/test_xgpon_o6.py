@@ -49,6 +49,7 @@ struct rtl9617c_pon {
  int lock,control_lock,mode,omci_key_lock,xgpon_activation_error,serdes_error;
  unsigned char *mac;void *serdes_init,*dev,*top_irq,*tx_disable;
  bool mac_prepared,puc_configured,pdc_configured,xgpon_watchdog_armed,xgpon_rogue_pending;
+ bool xgpon_restart_pending;
  unsigned int xgpon_health_state;unsigned long xgpon_health_at;
  bool xgpon_enabled,xgpon_omcc_ready,xgpon_key_ready,omci_master_key_valid,itu_paths_ready,xgpon_recover,fe_enabled;
  u32 xgpon_last_irq,xgpon_last_transitions;u64 xgpon_irq_count,xgpon_deactivations,ploam_mic_errors,ploam_rx,itu_line_epoch;

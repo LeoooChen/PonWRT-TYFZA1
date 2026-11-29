@@ -45,8 +45,8 @@ assert call('ni_select')==0
 # Disabled aggregation has no artificial short-frame delay, isolated per peer.
 enqueue(1,2,66)
 assert call('ni_select')==1 and get(REQ+32)==PAYLOAD+2048+80
-put(0x1200c438,10999);assert call('ni_select')==0
-put(0x1200c438,11000);assert call('ni_select')==1
+put(0x1200c438,1999);assert call('ni_select')==0
+put(0x1200c438,2000);assert call('ni_select')==1
 # Size mode holds eight small frames and releases nine.
 for n in range(2,10):enqueue(n,1,66)
 assert call('ni_select')==0
@@ -55,8 +55,8 @@ assert call('ni_select')==9 and get(REQ+8)>>24==9
 # Factory shorter timer is a policy decision; timer subtraction wraps.
 put(BASE+0x39004,3793 | 2<<16 | 1<<25)
 put(0x1200c438,0xffffffb0);enqueue(11,1,66)
-put(0x1200c438,3900);assert call('ni_select')==0
-put(0x1200c438,3920);assert call('ni_select')==1
+put(0x1200c438,419);assert call('ni_select')==0
+put(0x1200c438,420);assert call('ni_select')==1
 # Retirement and a PS grant bypass aggregation immediately.
 enqueue(12,1,66);put(BASE+0x11a04,0)
 assert call('ni_select')==0 and get(MB+47*4)!=0 and get(BASE+0x11804)==0
@@ -67,14 +67,15 @@ put(BASE+0xe800+20,1);put(BASE+0xe800+28,1<<16)
 enqueue(13,1,66)
 assert call('ni_select')==1 and get(BASE+0x11804)==0
 put(BASE+0xe800+16,0)
-# Batch mode starts at128 then drains while at least the policy count remains.
+# Batch mode starts at the size threshold and drains while the policy count remains.
 put(BASE+0x39004,10896 | 7<<16 | 1<<24)
 put(BASE+0xe204,10896<<18)
 put(0x1200c438,20000)
-for n in range(14,141):enqueue(n,1,1514)
-assert get(BASE+0x13020)==127 and call('ni_select')==0
-enqueue(141,1,1514)
+for n in range(14,21):enqueue(n,1,1514)
+assert get(BASE+0x13020)==7 and call('ni_select')==0
+enqueue(21,1,1514)
 assert call('ni_select')==7
+for n in range(22,142):enqueue(n,1,1514)
 for n in range(17):assert call('ni_select')==7
 assert get(BASE+0x13020)==2 and call('ni_select')==0
 put(0x1200c438,30000);assert call('ni_select')==2
@@ -100,4 +101,37 @@ assert call('ni_select')==1 and get(BASE+0x3e010)==2
 put(BASE+0x3f000,0);enqueue(145,1,66,0x80)
 assert get(BASE+0x13000+(8+4)*4)==1
 assert call('ni_select')==1 and get(REQ+4)==2 and get(REQ+16)&7==4
+# The negotiated eight-subframe limit also controls the small-frame ready gate.
+put(BASE+0x39004,3793 | 2<<16 | 8<<26)
+put(0x1200c438,50000)
+for n in range(146,153):enqueue(n,1,66)
+assert call('ni_select')==0
+enqueue(153,1,66)
+assert call('ni_select')==8 and get(REQ+8)>>24==8
+for n in range(154,163):enqueue(n,1,66)
+assert call('ni_select')==8 and get(REQ+8)>>24==8
+assert call('ni_select')==0 and get(BASE+0x13020)==1
+put(0x1200c438,60000)
+assert call('ni_select')==1
+# A timed-out batch can leave a tail smaller than one A-MSDU.
+put(BASE+0x39004,10896 | 7<<16 | 1<<24)
+put(0x1200c438,70000)
+for n in range(163,170):enqueue(n,1,1514)
+assert call('ni_select')==0
+put(0x1200c438,71000)
+assert call('ni_select')==7
+for n in range(170,173):enqueue(n,1,1514)
+assert call('ni_select')==0
+put(0x1200c438,72000)
+assert call('ni_select')==3
+enqueue(173,1,1514)
+assert call('ni_select')==0
+put(BASE+0x39004,3793 | 2<<16)
+for n in range(174,182):enqueue(n,1,66)
+put(BASE+0x3f000,2)
+put(BASE+0x3e010,1);put(BASE+0x3e810,1)
+assert call('ni_select')==0 and get(BASE+0x3f004)==2
+assert get(BASE+0x13020)==8 and get(PAYLOAD+173*2048)==0
+put(BASE+0x3f000,0);put(0x1200c438,90000)
+assert call('ni_select')==8
 print('PASS linked PE: SWQ gates/timers/PS and WMM per-AC quota,ARM accounting,drop ownership,peer isolation')

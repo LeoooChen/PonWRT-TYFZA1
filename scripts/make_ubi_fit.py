@@ -8,7 +8,7 @@ from pathlib import Path
 
 root = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(root / 'port/tools'))
-from make_boot_fit import board_boot_command, compress, make_its
+from make_boot_fit import board_boot_command, compress, make_its, validate_ubi_fit_size
 
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('image', type=Path)
@@ -47,6 +47,5 @@ for node in ('/images/kernel/signature', '/images/fdt-dts/signature',
     subprocess.run(['fdtget', '-t', 'bx', 'image.itb', node, 'value'],
                    cwd=out, check=True, stdout=subprocess.DEVNULL)
 size = (out / 'image.itb').stat().st_size
-if size > 0x600000:
-    raise ValueError(f'FIT is {size} bytes; stock U-Boot reads at most 0x600000')
+validate_ubi_fit_size(size)
 print(f'UBI kernel FIT: {size} bytes; existing kernel volumes and root volume IDs retained')

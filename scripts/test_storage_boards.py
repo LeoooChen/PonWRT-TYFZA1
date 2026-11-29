@@ -35,7 +35,8 @@ run_failsafe_hook() {
             assert events.read_text().splitlines() == expected
     # Exercise the actual executable's board gate before any volume access.
     source = (files / 'tyfza1-migrate-storage').read_text()
-    gate = source[source.index('case "$(cat /tmp/sysinfo/board_name)"'):source.index('slot=$(sed')]
+    start = source.index('case "$(cat /tmp/sysinfo/board_name)"')
+    gate = source[start:source.index('\nslot=', start)]
     gate = gate.replace('/tmp/sysinfo/board_name', str(board_file))
     for board in ('tianyi,tyfza1', 'tianyi,tyfza1-2p5g', 'unrelated,device'):
         board_file.write_text(board + '\n')

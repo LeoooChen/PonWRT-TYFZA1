@@ -66,6 +66,13 @@ assert expected[0] != expected[1]  # Each radio retains its own thermal/crystal 
 assert expected[0][66:72] == bytes.fromhex('001122334501')
 assert expected[1][66:72] == bytes.fromhex('001122334500')
 assert (destination / 'tmp/tyfza1-factory/lan_mac').read_text() == '00:11:22:33:44:ff\n'
+base_field, next_field = 'HW_2G_CCK_TSSI_A', 'HW_2G_CCK_TSSI_B'
+for case, values in (
+    ('offset', {base_field: fields[base_field] + ',ff', next_field: fields[next_field].rsplit(',', 1)[0]}),
+    ('too-wide', {base_field: fields[base_field].rsplit(',', 1)[0] + ',100'}),
+):
+    result, data, _ = invoke('factory.uc', 'radio-calibration-' + case, dict(fields, **values), valid_bosa)
+    assert result.returncode != 0 and data == [None, None] and base_field in result.stderr
 for family, speed, mode in (('1', '0', 'gpon'), ('1', '1', 'xgpon'),
                             ('1', '2', 'xgspon'), ('2', '0', 'epon'),
                             ('2', '1', 'epon-d10g'), ('2', '2', 'epon-bi10g')):

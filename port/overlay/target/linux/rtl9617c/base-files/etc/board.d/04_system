@@ -1,0 +1,11 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+. /lib/functions/uci-defaults.sh
+
+board_config_update
+ucidef_set_timezone 'CST-8'
+json_select_object system
+json_add_string zonename 'Asia/Shanghai'
+json_add_int log_size 2048
+json_select ..
+board_config_flush

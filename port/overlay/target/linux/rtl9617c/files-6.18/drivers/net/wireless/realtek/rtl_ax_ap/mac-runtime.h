@@ -365,6 +365,39 @@ static inline void rtl_ax_cmac_protocol(const struct rtl_ax_io *io, int firmware
 	 * chip families. BothC/XB return without those writes. */
 }
 
+static inline void rtl_ax_mac_bfee_init(const struct rtl_ax_io *io)
+{
+	/* Original mac_init_snd_mee@2375dc, SCC band0, C/XB. */
+	rtl_ax_update32(io, 0xcd78, 0, RTL_AX_BIT(2));
+	io->write32(io->ctx, 0xcd8c, 0x29292911);
+	io->write32(io->ctx, 0xcd80, 0xff000007);
+	rtl_ax_update32(io, 0xcd88, 0, 0x10520000);
+	rtl_ax_update32(io, 0xce64, 0, 0x03000000);
+}
+
+#define RTL_AX_BFEE_MAX_STS 3
+
+struct rtl_ax_bfee_params {
+	u32 rrsc;
+	u8 nc, nr, cb;
+	bool he;
+};
+
+static inline u16 rtl_ax_mac_bfee_encode(const struct rtl_ax_bfee_params *params)
+{
+	return params->nc | (params->nr << 3) | (params->cb << 8) | (1U << 10);
+}
+
+static inline void rtl_ax_mac_bfee_peer(const struct rtl_ax_io *io,
+					u16 vht, u16 he, u32 rrsc)
+{
+	/* Original mac_set_csi_para_reg@237a70 + mac_csi_rrsc@237928, band0/port0. */
+	rtl_ax_update32(io, 0xcd88, 0, RTL_AX_BIT(28));
+	io->write16(io->ctx, 0xcd88, vht);
+	io->write16(io->ctx, 0xcd94, he);
+	io->write32(io->ctx, 0xcd8c, rrsc);
+}
+
 static inline int rtl_ax_mac_cmac_start(const struct rtl_ax_io *io,
 					unsigned int chip, int firmware_tx)
 {
@@ -384,6 +417,7 @@ static inline int rtl_ax_mac_cmac_start(const struct rtl_ax_io *io,
 	if (ret)
 		return ret;
 	rtl_ax_cmac_protocol(io, firmware_tx);
+	rtl_ax_mac_bfee_init(io);
 	/* C/XB hal_trx_init disables NAV padding; its disabled branch leaves
 	 * the upper protocol fields and NAV_OVER_TXOP_EN untouched. */
 	io->write16(io->ctx, 0xc674, 0);
@@ -450,7 +484,7 @@ static inline void rtl_ax_mac_trx_registers(const struct rtl_ax_io *io)
 	if (value != next)
 		io->write32(io->ctx, 0x9410, next);
 	value = io->read32(io->ctx, 0x9414);
-	next = (value & 0xff00ff00) | 0x00ff001e;
+	next = (value & 0xff00ff00) | 0x0020001e;
 	if (value != next)
 		io->write32(io->ctx, 0x9414, next);
 	/* set_l2_status changes a host state byte,not a hardware register.

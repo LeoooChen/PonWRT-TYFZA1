@@ -32,6 +32,7 @@ model = r'''
 #include <errno.h>
 #include "rtl9617c-pon-mode.h"
 #include "rtl9617c-pon-oam-format.h"
+#include "rtl9617c-pon-omci-format.h"
 #include "rtl9617c-pon-data.h"
 #define __rcu
 #define BIT(n) (1U<<(n))
@@ -50,9 +51,11 @@ struct net_device {struct rtl_oam_port port;bool running,carrier,stopped,registe
 struct rtl9617c_ni_endpoint {struct net_device *netdev;};
 struct rtl9617c_ni_frame {u32 header_high,header_low;const u8 *prefix;unsigned int prefix_length;};
 struct rtl9617c_pon {
-    struct net_device *oam_devices[32],*data_devices[32];
+    struct net_device *oam_devices[32],*data_devices[32],*omci_device;
     struct rtl9617c_ni_endpoint oam_endpoint;
     unsigned int llid_count,last_oam_llid,last_oam_source,registered;
+    unsigned int epon_holdover_active;
+    int pdc_error;
     enum rtl_pon_mode mode;
     bool traffic_enabled,mpcp_enabled,pdc_configured,puc_configured;
     void *mac,*ni_dev;
@@ -80,6 +83,10 @@ static struct net_device *rtl_oam_allocate(struct rtl9617c_pon *pon,unsigned int
 static int register_netdevice(struct net_device *dev) {assert(rtnl&&!dev->registered);dev->registered=true;return 0;}
 static void unregister_netdevice(struct net_device *dev) {assert(rtnl&&dev->registered);dev->registered=false;}
 static void free_netdev(struct net_device *dev) {assert(!dev->registered);live--;free(dev);}
+static void rtl9617c_ni_fe_remove_port(void *ni,struct net_device *dev) {(void)ni;assert(!dev->port.control);}
+#define rtl_pon_itu_data_transmit(...) (abort(), NETDEV_TX_OK)
+#define rtl_pon_omci_receive(...) abort()
+#define rtl_pon_itu_data_receive(...) abort()
 static u32 readl(const void *address) {u32 value;memcpy(&value,address,4);return value;}
 static int netif_running(struct net_device *dev) {return dev->running;}
 static int netif_carrier_ok(struct net_device *dev) {return dev->carrier;}
@@ -149,6 +156,20 @@ int main(void) {
         assert(pon.data_devices[i]->stats.rx_packets==previous+1);
         assert(last_length==128&&!memcmp(last_bytes,ethernet,128));
     }
+    u8 session[60]={ [0]=2,[6]=2,[12]=0x81,[15]=10,[16]=0x88,[17]=0x64,
+        [18]=0x11,[20]=0x2d,[21]=0x78,[23]=6,[24]=0xc0,[25]=0x21,[26]=1,[27]=1,[29]=4 };
+    for(unsigned int code=1;code<=2;code++) {
+        session[26]=code;
+        unsigned int delivered=pon.data_devices[0]->stats.rx_packets;
+        assert(rtl_data_transmit(packet(session,sizeof(session)),pon.data_devices[0])==NETDEV_TX_OK);
+        assert(last_length==sizeof(session) && !memcmp(session,last_bytes,sizeof(session)));
+        rtl_oam_receive(&pon.oam_endpoint,&napi,packet(session,sizeof(session)),7);
+        assert(pon.data_devices[0]->stats.rx_packets==delivered+1);
+        assert(last_length==sizeof(session) && !memcmp(session,last_bytes,sizeof(session)));
+    }
+    pon.pdc_error=-ETIMEDOUT;rtl_pon_oam_carrier(&pon);
+    assert(!pon.data_devices[0]->carrier && pon.oam_devices[0]->carrier);
+    pon.pdc_error=0;rtl_pon_oam_carrier(&pon);assert(pon.data_devices[0]->carrier);
     /* A nontrivial LLID-table slot must map to its MAC instance, not slot ID. */
     assert(rtl_pon_data_source(17,0x08800001)==40);
     assert(rtl_pon_data_source(3,0x1f800123)==63);
@@ -184,7 +205,7 @@ int main(void) {
 }
 '''
 
-program = model + ''.join(function(name) for name in ('rtl_data_transmit', 'rtl_oam_receive', 'rtl_oam_wake', 'rtl_pon_oam_carrier', 'rtl_pon_oam_resize')) + test
+program = model + ''.join(function(name) for name in ('rtl_data_transmit', 'rtl_oam_receive', 'rtl_oam_wake', 'rtl_pon_oam_carrier', 'rtl_oam_free', 'rtl_pon_oam_resize')) + test
 with tempfile.TemporaryDirectory(prefix='pon-data-test-', dir=root / 'artifacts') as temporary:
     temporary = Path(temporary)
     cfile = temporary / 'data-path.c'

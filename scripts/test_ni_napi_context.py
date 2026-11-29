@@ -51,17 +51,28 @@ source = r'''
 #define NAPIF_STATE_MISSED 8UL
 #define NAPIF_STATE_SCHED_THREADED 16UL
 #define NAPIF_STATE_PREFER_BUSY_POLL 32UL
+#define NAPIF_STATE_DISABLE 64UL
+#define IRQ_HANDLED 1
 #define HRTIMER_MODE_REL_PINNED 0
 #define ns_to_ktime(x) (x)
+typedef int irqreturn_t;
 struct list_head {int empty;};
 struct gro_node {unsigned rx_count,bitmask;struct list_head rx_list;};
 struct napi_struct {unsigned long state;struct gro_node gro;
  unsigned defer_hard_irqs_count,timeout,defer;struct list_head poll_list;int list_owner,timer;};
-struct rtl_xram {bool qm_rx,rx_active;unsigned rx_lock;int qm;};
-static unsigned irq_off,held,deliveries,bad_context,rearms,poll_result,reschedules,timers;
+struct rtl_xram {bool qm_rx,rx_active;unsigned rx_lock;int qm;struct napi_struct napi;};
+static unsigned irq_off,held,deliveries,bad_context,rearms,masks,poll_result,reschedules,timers;
+static struct rtl_xram *interrupt_before_rearm;
+static irqreturn_t rtl_rx_irq(int irq, void *data);
 #define local_irq_save(f) do {(f)=irq_off;irq_off=1;}while(0)
 #define local_irq_restore(f) do {irq_off=(f);}while(0)
-#define spin_lock_irqsave(p,f) do {local_irq_save(f);assert(!*(p));*(p)=held=1;}while(0)
+#define spin_lock_irqsave(p,f) do { \
+ if (interrupt_before_rearm) { \
+  struct rtl_xram *pending = interrupt_before_rearm; \
+  interrupt_before_rearm = NULL; irq_off=1; rtl_rx_irq(0,pending); irq_off=0; \
+ } \
+ local_irq_save(f);assert(!*(p));*(p)=held=1; \
+}while(0)
 #define spin_unlock_irqrestore(p,f) do {assert(*(p));*(p)=held=0;local_irq_restore(f);}while(0)
 static bool list_empty(struct list_head *p) {return p->empty;}
 #define INIT_LIST_HEAD(p) ((p)->empty=1)
@@ -76,18 +87,25 @@ static unsigned napi_get_defer_hard_irqs(struct napi_struct *n) {return n->defer
 static bool try_cmpxchg(unsigned long *p,unsigned long *expected,unsigned long value) {
  if(*p!=*expected){*expected=*p;return false;}*p=value;return true;
 }
+static bool napi_is_scheduled(struct napi_struct *n) {return n->state & NAPIF_STATE_SCHED;}
 static void __napi_schedule(struct napi_struct *n) {(void)n;reschedules++;}
+static void __napi_schedule_irqoff(struct napi_struct *n) {
+ assert(irq_off && !held && napi_is_scheduled(n));__napi_schedule(n);
+}
 static void hrtimer_start(int *t,unsigned long when,int mode) {(void)t;(void)when;(void)mode;timers++;}
 static int rtl_qm_rx_poll(int *qm,struct napi_struct *n,int budget) {
  (void)qm;(void)n;assert(poll_result<=(unsigned)budget);return poll_result;
 }
 static void rtl_update(struct rtl_xram *p,unsigned reg,unsigned mask,unsigned val) {
- assert(p->rx_lock && irq_off && reg==0x6110 && mask==255 && val==255);rearms++;
+ assert(p->rx_lock && irq_off && reg==0x6110 && mask==255);
+ if (val) {assert(val==255);rearms++;} else masks++;
 }
 '''
 source += function('include/net/gro.h', 'gro_normal_list') + '\n'
 source += function('include/net/gro.h', 'gro_flush_normal') + '\n'
 source += function('net/core/dev.c', 'napi_complete_done') + '\n'
+source += function('net/core/dev.c', 'napi_schedule_prep') + '\n'
+source += function('driver', 'rtl_rx_irq') + '\n'
 source += 'static int rtl_poll_qm_fragment(struct rtl_xram *priv,struct napi_struct *napi,int budget) {\nint packets=0;\n'
 source += qm + '\nreturn -1;\n}\n'
 source += r'''
@@ -115,14 +133,29 @@ int main(void) {
   assert(deliveries==(mode>=2));assert(reschedules==(mode==2));assert(timers==(mode==3));
   cases++;
  }
- printf("NI NAPI context: %u cases passed (short/full/zero budget, stopped RX, NPSVC, busy poll, MISSED and deferred IRQ)\n",cases);
+ struct rtl_xram priv={.qm_rx=true,.rx_active=true,
+  .napi={.state=NAPIF_STATE_SCHED,.poll_list={.empty=1}}};
+ irq_off=held=rearms=masks=reschedules=0;poll_result=1;
+ interrupt_before_rearm=&priv;
+ assert(rtl_poll_qm_fragment(&priv,&priv.napi,64)==1);
+ assert(masks==1 && reschedules==1 && rearms==0);
+ assert(rtl_poll_qm_fragment(&priv,&priv.napi,64)==1);
+ assert(rearms==1 && !napi_is_scheduled(&priv.napi));
+ priv.rx_active=false;irq_off=1;
+ rtl_rx_irq(0,&priv);
+ assert(masks==2 && reschedules==1 && !napi_is_scheduled(&priv.napi));
+ priv.rx_active=true;
+ priv.napi.state=NAPIF_STATE_DISABLE|NAPIF_STATE_SCHED;
+ rtl_rx_irq(0,&priv);
+ assert(masks==3 && reschedules==1);
+ printf("NI NAPI context: %u cases passed (including IRQ between completion and rearm)\n",cases+1);
 }
 '''
 with tempfile.TemporaryDirectory(prefix='ni-napi-context-') as directory:
     directory = Path(directory)
     unit, binary = directory / 'test.c', directory / 'test'
     unit.write_text(source)
-    subprocess.run(['cc', '-std=gnu11', '-Wall', '-Wextra', '-Werror', '-O1', '-g',
+    subprocess.run(['cc', '-std=gnu11', '-Wall', '-Wextra', '-Werror', '-Wno-unused-parameter', '-O1', '-g',
                     '-fsanitize=address,undefined', str(unit), '-o', str(binary)], check=True, timeout=30)
     run = subprocess.run([str(binary)], text=True, capture_output=True, timeout=10)
     print(run.stdout + run.stderr, end='')

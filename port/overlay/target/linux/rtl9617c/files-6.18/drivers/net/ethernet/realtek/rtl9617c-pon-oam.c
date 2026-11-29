@@ -242,7 +242,7 @@ void rtl_pon_oam_carrier(struct rtl9617c_pon *pon)
 		}
 		dev = rcu_dereference(pon->data_devices[i]);
 		if (dev) {
-			if (pon->traffic_enabled && pon->mpcp_enabled && pon->pdc_configured &&
+			if (pon->traffic_enabled && pon->mpcp_enabled && pon->pdc_configured && !pon->pdc_error &&
 			    pon->puc_configured && (synced || (pon->epon_holdover_active & BIT(i))) &&
 			    (pon->registered & BIT(i)))
 				netif_carrier_on(dev);

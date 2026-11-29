@@ -76,6 +76,63 @@ class Machine:
   for i,id in enumerate(mapped):assert self.get(BD+i*8+4)==self.payload_dma(id)
   for id in range(514):assert self.get(TABLE+id*4)==self.payload_dma(id)
 
+report=Machine()
+report.put(MB+88*4,VP|0xa0000000);report.put(MB+93*4,1)
+report.put(BAR+0xc438,100)
+payload=bytes([1,0,0,0,0,0,0,0,1,7,0,0])
+for written,declared,expected in ((48,11,0),(40,12,0),(48,12,1)):
+ at,_=report.arrive(payload)
+ report.put(at,(report.get(at)&~0x3fff)|written)
+ report.put(at+4,(1<<31)|(1<<24)|(1<<23)|declared)
+ report.call()
+ assert report.get(MB+94*4)==expected
+ assert report.get(B+0x1e200+7*12)==(101 if expected else 0)
+report.arm_ack();report.call();report.inventory()
+
+# An ineligible generic sample and a beacon cannot consume the CFO sample.
+def physts(flags, peer=7):
+ phy=bytes([0x87,5,0,91,89,96,0,0])+bytes([1,155,0,0x30])+bytes(28)
+ return struct.pack('<IIII',1,0,flags | peer<<8,0)+phy
+
+def report_arrive(machine, flags, now, peer=7):
+ payload=physts(flags,peer)
+ at,_=machine.arrive(payload)
+ machine.put(at+4,(1<<31)|(1<<24)|(1<<23)|len(payload))
+ machine.put(at+8,4)
+ machine.put(at+16,1)
+ machine.put(BAR+0xc438,now)
+ before=machine.get(MB+94*4)
+ machine.call()
+ sent=machine.get(MB+94*4)!=before
+ if sent:
+  machine.arm_ack()
+  machine.call()
+ return sent
+
+qualified=Machine()
+qualified.put(MB+88*4,VP|0xa0000000);qualified.put(MB+93*4,1)
+for epoch in (10000,18000,26000):
+ generic = report_arrive(qualified,1,epoch)
+ beacon = report_arrive(qualified,17,epoch+50)
+ if epoch == 10000: assert generic and beacon
+ assert report_arrive(qualified,3,epoch+100)
+ assert not report_arrive(qualified,3,epoch+200)
+qualified.inventory()
+# Each peer has its own allowance, including initial samples and TSF rollover.
+assert report_arrive(qualified,3,26200,8)
+qualified.put(B+0x1e200+9*12,0xfffff000)
+qualified.put(B+0x1e200+9*12+4,0xfffff000)
+qualified.put(B+0x1e200+9*12+8,0xfffff000)
+assert report_arrive(qualified,3,0x1100,9)
+# Congestion does not consume any sampling clock.
+qualified.put(MB+94*4,(qualified.get(MB+95*4)+192)&255)
+before=[qualified.get(B+0x1e200+10*12+i*4) for i in range(3)]
+assert not report_arrive(qualified,3,40000,10)
+assert before==[qualified.get(B+0x1e200+10*12+i*4) for i in range(3)]
+print('Qualified PHY clocks: invalid/beacon/data, per-peer, wrap and congestion passed linked PE')
+if '--physts-only' in sys.argv: sys.exit(0)
+
+
 m=Machine();retained=[]
 for n in range(255):
  at,raw=m.arrive(struct.pack('<I',n)+bytes([n&255])*30);retained.append((at,raw));m.call()

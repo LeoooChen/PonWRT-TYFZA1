@@ -9,7 +9,7 @@ import sys
 root = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(root / 'analysis/python-deps'))
 from unicorn import Uc, UC_ARCH_MIPS, UC_MODE_MIPS32, UC_MODE_LITTLE_ENDIAN
-from unicorn.mips_const import UC_MIPS_REG_A0, UC_MIPS_REG_SP, UC_MIPS_REG_RA
+from unicorn.mips_const import UC_MIPS_REG_A0, UC_MIPS_REG_A1, UC_MIPS_REG_PC, UC_MIPS_REG_SP, UC_MIPS_REG_RA
 
 directory = Path(sys.argv[1])
 symbols = {p[2]: int(p[0], 16) for line in subprocess.check_output(
@@ -62,10 +62,14 @@ def run(start, initial, outstanding, frames):
     cpu.mem_write(payload, bytes(raw))
     def process():
         for reg, value in ((UC_MIPS_REG_A0, mailbox | 0xa0000000),
+                           (UC_MIPS_REG_A1, (descriptors + 8192) | 0xa0000000),
                            (UC_MIPS_REG_SP, (base + 0x1fff0) | 0xa0000000),
                            (UC_MIPS_REG_RA, 0x9fc0fff0)):
             cpu.reg_write(reg, value)
-        cpu.emu_start(symbols['pe_rx_work'], 0x9fc0fff0, count=100000)
+        entry = 'pe_rx_work_batch' if 'pe_rx_work_batch' in symbols else 'pe_rx_work'
+        cpu.emu_start(symbols[entry], 0x9fc0fff0, count=100000)
+        assert cpu.reg_read(UC_MIPS_REG_PC) == 0x9fc0fff0
+    put(vp + 0x1c, start + outstanding)
     process()
     sent = (get(mailbox + 90 * 4) - (start + outstanding)) & 0xffffffff
     if not sent:

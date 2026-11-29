@@ -41,7 +41,7 @@ static int rtl9617c_wifi_peer_route(void *dev,void *mac,bool enable) {
 static int rtl_ax_tx_ni_route(struct rtl_ax_tx *tx,void *dev,unsigned id) {
  assert(!id && dev==tx);assert(!get_unaligned_le32(tx->pe.memory+0x11a04)&&!tx->rx->active[1]);calls++;return -ETIMEDOUT;
 }
-static int rtl_ax_tx_pause(struct rtl_ax_tx *tx) {(void)tx;return 0;}
+static int ni_runtime_pause(struct rtl_ax_tx *tx) {(void)tx;return 0;}
 static void rtl_ax_tx_open(struct rtl_ax_tx *tx) {(void)tx;}
 static int rtl_ax_tx_rx_retire(struct rtl_ax_tx *tx,unsigned id){(void)tx;(void)id;assert(false);return 0;}
 static void ni_peer_fence(struct rtl_ax_tx *tx) {(void)tx;assert(false);}

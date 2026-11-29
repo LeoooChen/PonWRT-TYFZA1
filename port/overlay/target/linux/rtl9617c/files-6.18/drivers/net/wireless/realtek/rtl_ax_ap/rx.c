@@ -325,7 +325,7 @@ static void rtl_ax_rx_pe_drain(struct rtl_ax_rx *rx)
 {
 	u8 *mailbox = rx->rpq_memory + 0x2000;
 	u32 consumer = get_unaligned_le32(mailbox + 296);
-	u32 budget = 64;
+	u32 budget = 256;
 
 	while (budget-- && consumer != get_unaligned_le32(mailbox + 292)) {
 		struct rtl_ax_rx_packet packet = {.pe_completed = true};
@@ -767,6 +767,9 @@ void rtl_ax_rx_open(struct rtl_ax_rx *rx)
 	const struct rtl_ax_io *io = rx->io;
 	unsigned long flags;
 
+	if (rx->rpq_owned)
+		memset(rx->pe.memory + RTL_AX_RX_PHYSTS_QUALIFIED_TSF, 0,
+		       128 * RTL_AX_RX_PHYSTS_CLOCKS * sizeof(u32));
 	spin_lock_irqsave(&rx->irq_lock, flags);
 	io->write32(io->ctx, 0x10b4, RTL_AX_RX_IRQS);
 	io->write32(io->ctx, 0x01a4, BIT(21));
@@ -778,6 +781,14 @@ void rtl_ax_rx_open(struct rtl_ax_rx *rx)
 	spin_unlock_irqrestore(&rx->irq_lock, flags);
 	/* Drain C2H already queued during WCPU/MAC startup as well. */
 	mod_delayed_work(system_wq, &rx->work, 0);
+}
+
+void rtl_ax_rx_physts_reset(struct rtl_ax_rx *rx, unsigned int macid)
+{
+	if (rx->rpq_owned)
+		memset(rx->pe.memory + RTL_AX_RX_PHYSTS_QUALIFIED_TSF +
+		       macid * RTL_AX_RX_PHYSTS_CLOCKS * sizeof(u32), 0,
+		       RTL_AX_RX_PHYSTS_CLOCKS * sizeof(u32));
 }
 
 void rtl_ax_rx_close(struct rtl_ax_rx *rx)

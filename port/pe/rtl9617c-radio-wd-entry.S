@@ -8,9 +8,10 @@ pe_entry:
     ori $a0, $a0, 0
     lui $sp, 0
     ori $sp, $sp, 0xfff0
+    # Clear stale data and instruction lines before attaching radio contexts.
     mfc0 $t0, $20
     sw $t0, 208($a0)
-    li $t1, -3
+    li $t1, -4
     and $t1, $t0, $t1
     mtc0 $t1, $20
     nop
@@ -19,7 +20,7 @@ pe_entry:
     nop
     nop
     nop
-    ori $t1, $t1, 2
+    ori $t1, $t1, 3
     mtc0 $t1, $20
     nop
     nop
@@ -81,13 +82,33 @@ pe_entry:
 halt:
     b halt
     nop
+.section .exception_vector,"ax"
+    # Taroko uses the MIPS-I BEV vector at0xbfc00180, not0xbfc00380.
+    b pe_exception
+    nop
 .section .exception,"ax"
+pe_exception:
     lui $t0, 0
     ori $t0, $t0, 0
     mfc0 $t1, $13
     sw $t1, 20($t0)
     mfc0 $t1, $14
     sw $t1, 24($t0)
+    mfc0 $t1, $8
+    sw $t1, 28($t0)
+    mfc0 $t1, $12
+    sw $t1, 32($t0)
+    # Publish a complete record before notifying ARM, even for Cause == 0.
+    sync
+    li $t1, 1
+    sw $t1, 36($t0)
+    sync
+    lw $t2, 40($t0)
+    nop
+    beq $t2, $zero, exception
+    nop
+    sw $t1, 0($t2)
+    sync
 exception:
     b exception
     nop

@@ -85,8 +85,8 @@ static inline int rtl_ax_rf_lck(const struct rtl_ax_io *io, unsigned int chip)
 	return ret ? ret : restore;
 }
 
-static inline int rtl_ax_rf_runtime_update(const struct rtl_ax_io *io,
-	unsigned int chip, struct rtl_ax_rf_runtime *state)
+static inline int rtl_ax_rf_runtime_sample(const struct rtl_ax_io *io,
+	struct rtl_ax_rf_runtime *state)
 {
 	unsigned int path, delta = 0;
 	int ret;
@@ -99,9 +99,14 @@ static inline int rtl_ax_rf_runtime_update(const struct rtl_ax_io *io,
 	}
 	/* Actual C/XB lck_tracking: first nonzero reference or max delta>=8.
 	 * Both board default RF capability masks enable LCK (bit2). */
-	if ((state->lck_thermal[0] || state->lck_thermal[1]) && delta < 8)
-		return 0;
-	ret = rtl_ax_rf_lck(io, chip);
+	return !(state->lck_thermal[0] || state->lck_thermal[1]) || delta >= 8;
+}
+
+static inline int rtl_ax_rf_runtime_lck(const struct rtl_ax_io *io,
+	unsigned int chip, struct rtl_ax_rf_runtime *state)
+{
+	int ret = rtl_ax_rf_lck(io, chip);
+
 	if (ret == -ETIMEDOUT) state->lck_timeouts++;
 	if (ret) return ret;
 	memcpy(state->lck_thermal, state->thermal, sizeof(state->lck_thermal));

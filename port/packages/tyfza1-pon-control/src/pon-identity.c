@@ -92,6 +92,7 @@ int main(int argc, char **argv)
 		result = 0;
 	close(fd);
 out:
-	uci_free_context(config.context);
+	if (config.context)
+		uci_free_context(config.context);
 	return result;
 }

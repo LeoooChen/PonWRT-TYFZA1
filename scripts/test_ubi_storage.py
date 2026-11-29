@@ -142,7 +142,7 @@ class StorageTests(unittest.TestCase):
                 self.assertIn(event[event.index('-N') + 1], [f'ubi_r{(rootid-4)//3}', 'rootfs_data'])
 
     def prepare_upgrade(self, size=8067048, slot=1, success=True):
-        (self.root / 'cmdline').write_text(f'root=/dev/ubiblock0_{4+3*slot} tyfza1.slot={slot}')
+        (self.root / 'cmdline').write_text(f'root=/dev/ubiblock0_{4+3*slot} tyfza1.slot={slot}\n')
         self.save()
         return self.run_shell(f'''
             . ./platform.sh

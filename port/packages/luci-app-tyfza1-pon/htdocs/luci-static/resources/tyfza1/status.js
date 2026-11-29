@@ -114,9 +114,12 @@ function ponState(data) {
 				: { text: '已激活 · 等待业务下发', tone: 'warn' }
 			: { text: '等待激活', tone: 'warn', help: '当前激活阶段：' + value(mac.activation) };
 	}
-	if (!flag(mpcp.enabled) || !/^[0-9a-f]+$/i.test(mpcp.registered || '') || !parseInt(mpcp.registered, 16))
+	var mask = /^[0-9a-f]{1,8}$/i.test(mpcp.registered || '') ? parseInt(mpcp.registered, 16) : 0;
+	if (!flag(mpcp.enabled) || !mask)
 		return { text: '等待注册', tone: 'warn' };
-	var ports = (data.oam_ports || []).filter(function(p) { return p.live && p.registered; });
+	var ports = (data.oam_ports || []).filter(function(p) {
+		return p.live && p.registered && (mask & (1 << p.llid_index));
+	});
 	if (ports.some(function(p) { return p.auth_state === 'rejected'; }))
 		return { text: '认证未通过', tone: 'danger', help: 'OLT 拒绝了 OAM 认证，请核对 LOID 和密码。' };
 	if (ports.some(function(p) { return p.auth_state === 'accepted' && p.discovery_stable; }))
@@ -171,7 +174,7 @@ function offloadCard(data, footer) {
 }
 
 function style() {
-	var href = L.resource('tyfza1/status.css') + '?v=16b53a533329';
+	var href = L.resource('tyfza1/status.css') + '?v=__TYFZA1_CSS_REVISION__';
 	if (typeof document !== 'undefined' && document.head) {
 		var headLink = document.head.querySelector('link[data-tyfza1-style]');
 		if (!headLink)

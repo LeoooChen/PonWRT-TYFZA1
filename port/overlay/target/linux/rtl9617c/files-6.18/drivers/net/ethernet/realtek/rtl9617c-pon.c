@@ -163,9 +163,9 @@ static ssize_t led_state_show(struct device *dev, struct device_attribute *attr,
 		state = readl(pon->mac + 0x4d30) & 7;
 	}
 	/* One snapshot prevents a mode switch from mixing EPON and ITU registers. */
-	size = sysfs_emit(buf, "mode=%s enabled=%u los=%u state=%u registered=%u session=%llu\n",
+	size = sysfs_emit(buf, "mode=%s enabled=%u los=%u state=%u registered=%u registered_mask=%08x session=%llu\n",
 		rtl_pon_mode_name(pon->mode), enabled, !!(readl(pon->optical_status) & BIT(3)),
-		state, !!(pon->registered & 1), pon->itu_line_epoch);
+		state, !!pon->registered, pon->registered, pon->itu_line_epoch);
 	mutex_unlock(&pon->lock);
 	return size;
 }

@@ -29,7 +29,7 @@ static unsigned int request(struct omci_agent *agent, unsigned int action, unsig
  be16(frame + 4, cls); be16(frame + 6, entity); frame[43] = 0x28;
  memcpy(frame + 8, body, length);
  int error = 0;
- assert(tyfza1_omci_dispatch_apply(agent, frame, sizeof(frame), reply, &error, apply, NULL) == 44);
+ assert(tyfza1_omci_dispatch_apply(agent, frame, sizeof(frame), reply, sizeof(reply), &error, apply, NULL) == 44);
  backend_error = error;
  return reply[8];
 }
@@ -168,7 +168,7 @@ int main(int argc, char **argv)
    be16(frame, ++transaction); frame[2] = 0x48; frame[3] = 10;
    be16(frame + 4, 268); be16(frame + 6, 0x100);
    memcpy(frame + 8, body, sizeof(body));
-   assert(tyfza1_omci_dispatch(agent, frame, sizeof(frame), reply, 0) == 44 && reply[8] == 1);
+   assert(tyfza1_omci_dispatch(agent, frame, sizeof(frame), reply, sizeof(reply), 0) == 44 && reply[8] == 1);
   } else assert(request(agent, 8, 268, 0x100, body, sizeof(body)) == 1);
   body[0] = 0x10; body[1] = 0;
   assert(!request(agent, 9, 268, 0x100, body, 2));

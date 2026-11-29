@@ -17,7 +17,7 @@ static void request(struct omci_agent *agent, unsigned int action, unsigned int 
  be16(frame, ++transaction); frame[2] = 0x40 | action; frame[3] = 10;
  be16(frame + 4, cls); be16(frame + 6, entity); frame[43] = 0x28;
  memcpy(frame + 8, body, length);
- assert(tyfza1_omci_dispatch(agent, frame, sizeof(frame), reply, 0) == 44 && reply[8] == 0);
+ assert(tyfza1_omci_dispatch(agent, frame, sizeof(frame), reply, sizeof(reply), 0) == 44 && reply[8] == 0);
 }
 
 int main(void)
@@ -53,7 +53,7 @@ int main(void)
    body[24] = 0x0c; body[25] = 1; /* VID + PCP match, tagged only. */
    request(agent, 4, 84, 0x400, body, 26);
   }
-  int length = tyfza1_omci_paths(agent, wire);
+  int length = tyfza1_omci_paths(agent, wire, sizeof(wire));
   unsigned int mask = filtered ? 1 << 5 : 255;
   unsigned int upstream = direction & 1 ? mask & (mapper == 2 ? 1 : 255) : 0;
   unsigned int downstream = direction & 2 ? mask : 0;

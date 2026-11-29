@@ -24,7 +24,14 @@ from verify_artifacts import image_info
 from verify_dtb import get, children
 
 PROJECT = Path(__file__).resolve().parents[2]
+UBOOT_KERNEL_READ_LIMIT = 0x600000
 BASE_ARGS = 'earlycon console=ttyS0,115200n8 loglevel=8 ignore_loglevel clk_ignore_unused maxcpus=4'
+
+
+def validate_ubi_fit_size(size, reserved_bytes=UBOOT_KERNEL_READ_LIMIT):
+    limit = min(UBOOT_KERNEL_READ_LIMIT, reserved_bytes)
+    if not 0 < size <= limit:
+        raise ValueError(f'UBI FIT is {size} bytes; expected 1 to {limit} bytes')
 
 
 def boot_script(mode, verity=None):
@@ -309,8 +316,8 @@ def build(image, dtb, output, mode, rootfs=None, key_dir=None, key_dtb=None):
                            stdin=subprocess.DEVNULL, capture_output=True, text=True)
     (output / 'mkimage.log').write_text(built.stdout + built.stderr)
     fit = output / 'image.itb'
-    if mode == 'ubi' and fit.stat().st_size > min(by_name[n]['reserved_bytes'] for n in ('ubi_k0', 'ubi_k1')):
-        raise ValueError('FIT exceeds the actual kernel volume capacity, not an environment size guess')
+    if mode == 'ubi':
+        validate_ubi_fit_size(fit.stat().st_size, min(by_name[name]['reserved_bytes'] for name in ('ubi_k0', 'ubi_k1')))
     if key_dir is not None:
         checked = verify_configuration_signature(fit, key_dtb, checker)
         (output / 'signature-check.log').write_text(checked)

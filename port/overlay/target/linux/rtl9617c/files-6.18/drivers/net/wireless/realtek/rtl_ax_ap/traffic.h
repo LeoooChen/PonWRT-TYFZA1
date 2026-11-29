@@ -2,8 +2,9 @@
 #ifndef RTL_AX_TRAFFIC_H
 #define RTL_AX_TRAFFIC_H
 #include "amsdu-queue.h"
-/* Board core counters are sampled every two seconds, in binary kbit/s. */
+/* Rates are in Kibit/s and packet counts are scaled to the factory 2s window. */
 struct rtl_ax_traffic_peer {
+	u64 sample_ns;
 	u32 tx_seen, rx_seen, packets_seen;
 	u32 tx_kbits, rx_kbits, smooth_tx, smooth_rx, packets;
 	u16 rate, max_bytes, amsdu_bytes;
@@ -12,26 +13,35 @@ struct rtl_ax_traffic_peer {
 };
 
 struct rtl_ax_traffic_wmm {
-	u32 ac_seen[4], timeout;
+	u64 sample_ns;
+	u32 ac_seen[4], hold_ms;
 	u8 streams;
 	bool enabled;
 };
 
-static inline bool rtl_ax_traffic_wmm_update(struct rtl_ax_traffic_wmm *w, const u32 ac[4])
+static inline bool rtl_ax_traffic_wmm_update(struct rtl_ax_traffic_wmm *w,
+	const u32 ac[4], u64 now_ns)
 {
+	u64 elapsed_ms = div_u64(now_ns - w->sample_ns, NSEC_PER_MSEC);
 	u8 streams = 0;
+
+	if (!elapsed_ms)
+		return w->enabled;
+	w->sample_ns = now_ns;
 	for (unsigned int i = 0; i < 4; i++) {
-		streams += (u32)(ac[i] - w->ac_seen[i]) > 500;
+		streams += (u64)(u32)(ac[i] - w->ac_seen[i]) * 1000 > 250 * elapsed_ms;
 		w->ac_seen[i] = ac[i];
 	}
 	if (streams > 1) {
-		w->timeout = w->timeout >= 4 ? 33 : w->timeout + 1;
+		u64 hold_ms = w->hold_ms + elapsed_ms;
+
+		w->hold_ms = hold_ms >= 2500 ? 16500 : (u32)hold_ms;
 		if (streams > w->streams) w->streams = streams;
 		w->enabled = true;
 	} else {
-		if (w->timeout) w->timeout--;
-		if (w->timeout < 3) {
-			w->timeout = 0; w->streams = 1; w->enabled = false;
+		w->hold_ms = w->hold_ms > elapsed_ms ? w->hold_ms - (u32)elapsed_ms : 0;
+		if (w->hold_ms < 1500) {
+			w->hold_ms = 0; w->streams = 1; w->enabled = false;
 		}
 	}
 	return w->enabled;
@@ -52,11 +62,17 @@ static inline u8 rtl_ax_traffic_mode(u32 tx, u32 rx)
 	return 0;
 }
 
-static inline void rtl_ax_traffic_sample(struct rtl_ax_traffic_peer *p, u32 tx, u32 rx, u32 packets)
+static inline void rtl_ax_traffic_sample(struct rtl_ax_traffic_peer *p, u32 tx, u32 rx, u32 packets,
+	u64 now_ns)
 {
-	p->tx_kbits = (tx - p->tx_seen) >> 8;
-	p->rx_kbits = (rx - p->rx_seen) >> 8;
-	p->packets = packets - p->packets_seen;
+	u64 elapsed_us = div_u64(now_ns - p->sample_ns, NSEC_PER_USEC);
+
+	if (!elapsed_us)
+		return;
+	p->sample_ns = now_ns;
+	p->tx_kbits = div64_u64((u64)(u32)(tx - p->tx_seen) * 8 * USEC_PER_SEC, elapsed_us * 1024);
+	p->rx_kbits = div64_u64((u64)(u32)(rx - p->rx_seen) * 8 * USEC_PER_SEC, elapsed_us * 1024);
+	p->packets = div64_u64((u64)(u32)(packets - p->packets_seen) * 2 * USEC_PER_SEC, elapsed_us);
 	p->tx_seen = tx; p->rx_seen = rx; p->packets_seen = packets;
 	p->smooth_tx = p->smooth_tx * 6 / 10 + p->tx_kbits * 4 / 10;
 	p->smooth_rx = p->smooth_rx * 6 / 10 + p->rx_kbits * 4 / 10;
@@ -84,7 +100,7 @@ static inline void rtl_ax_traffic_amsdu(struct rtl_ax_traffic_peer *p, u32 pps)
 	u32 tp = p->tx_kbits >> 10;
 	u8 num, old = p->amsdu_num;
 	if (p->bandwidth == 3 && tp > 1300) num = p->max_num <= 4 ? p->max_num : 7;
-	else if (!p->mode && !p->vendor) num = 0;
+	else if (!p->mode && !p->vendor && !p->he) num = 0;
 	else if (tp > (p->band5g ? 600 : 300) || rtl_ax_traffic_high_rate(p)) num = p->max_num;
 	else if (tp > (p->band5g ? 300 : 100)) num = p->max_num / 2;
 	else num = 0;
@@ -99,8 +115,10 @@ static inline void rtl_ax_traffic_amsdu(struct rtl_ax_traffic_peer *p, u32 pps)
 static inline u32 rtl_ax_traffic_edca(const struct rtl_ax_traffic_peer *p,
 	bool rx_ba, u16 rx_window, u8 flows, u8 channel_busy, bool *busy)
 {
-	if (p->tx_kbits <= p->rx_kbits * 4)
+	if (p->rx_kbits > 8192 && p->tx_kbits <= p->rx_kbits * 4)
 		return p->vendor == 18 && p->vht && !p->he ? 0x321f : 0x642b;
+	if (p->tx_kbits <= 8192 && p->rx_kbits <= 8192)
+		return 0x003f642b;
 	if (!p->band5g || (p->vht && !p->he)) return 0x0138641f;
 	if (p->he && ((p->bandwidth == 3 &&
 	    (p->vendor == 3 || p->vendor == 20 || p->vendor == 23)) ||

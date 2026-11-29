@@ -35,6 +35,8 @@ static int rtl_ax_client_update(struct rtl_ax_ap *radio, struct ieee80211_vif *v
 	rtl_ax_port0_field(&radio->io, 0xc40c, 0xfff, 160);
 	rtl_ax_port0_field(&radio->io, 0xc404, 0xff, 4);
 	rtl_ax_update16(&radio->io, 0xc40e, 0xfff, 5);
+	rtl_ax_update32(&radio->io, 0x143ac, 0x003ff800,
+			(associated ? (vif->cfg.aid & 0x7ff) : 0) << 11);
 	rtl_ax_receive_mode(&radio->io, radio->scanning ? 0 : 2);
 	mutex_unlock(&radio->command_mutex);
 	radio->sta_associated = associated;

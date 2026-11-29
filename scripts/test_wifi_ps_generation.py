@@ -3,11 +3,15 @@
 from pathlib import Path
 import re
 import subprocess
+import sys
 import tempfile
 
 root = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(root / 'port/tools'))
+from project_paths import kernel_directory
+
 driver = root / 'port/overlay/target/linux/rtl9617c/files-6.18/drivers/net/wireless/realtek/rtl_ax_ap'
-kernel = root / 'sources/openwrt/build_dir/target-aarch64_cortex-a55_musl/linux-rtl9617c_generic/linux-6.18.55'
+kernel = kernel_directory(root / 'sources/openwrt')
 mac = (kernel / 'net/mac80211/sta_info.c').read_text()
 tx = (driver / 'tx.c').read_text()
 ni = (driver / 'ni-test.h').read_text()

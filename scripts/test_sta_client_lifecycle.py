@@ -76,7 +76,7 @@ struct rtl_ax_ap {struct ieee80211_hw *hw;struct rtl_ax_io io;int command_mutex,
  struct {bool in_cac,detected;int error;}dfs;
  struct {bool pending,client;u8 self[6],peer[6];} retired_stations[128];
  u8 sta_bssid[6],role_cam[60];unsigned role_stage,role_type;int mesh_sync_work;u32 sta_join;int role_result,offload_result;};
-static unsigned calls,fail_at,queued,losses,regs[65536],writes,ap_deletes;
+static unsigned calls,fail_at,queued,losses,regs[0x143ac + 1],writes,ap_deletes;
 static bool admission;
 static u32 last_join,last_cam,last_remove;
 static int boundary(void){return ++calls==fail_at?-ETIMEDOUT:0;}

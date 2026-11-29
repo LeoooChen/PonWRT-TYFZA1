@@ -16,7 +16,7 @@ static void request(struct omci_agent *a,unsigned int action,unsigned int cls,un
  uint8_t frame[44]={},reply[2048];
  be16(frame,++transaction);frame[2]=0x40|action;frame[3]=10;be16(frame+4,cls);be16(frame+6,entity);
  frame[43]=0x28;memcpy(frame+8,body,length);
- assert(tyfza1_omci_dispatch(a,frame,sizeof(frame),reply,0)==44 && !reply[8]);
+ assert(tyfza1_omci_dispatch(a,frame,sizeof(frame),reply,sizeof(reply),0)==44 && !reply[8]);
 }
 
 int main(void)
@@ -39,7 +39,7 @@ int main(void)
   request(a,4,47,0x400,body,14);
   memset(body,0,sizeof(body));be16(body,(5<<13)|(1<<12)|100);body[24]=operation;body[25]=1;
   request(a,4,84,0x400,body,26);
-  int length=tyfza1_omci_paths(a,wire);assert(length>=12 && le16(wire)==4);
+  int length=tyfza1_omci_paths(a,wire,sizeof(wire));assert(length>=12 && le16(wire)==4);
   paths.count=le16(wire+2);assert(length==12+(int)paths.count*RTL_ITU_PATH_WIRE_BYTES);
   for(unsigned int i=0;i<paths.count;i++) {
    const uint8_t *p=wire+12+i*RTL_ITU_PATH_WIRE_BYTES;

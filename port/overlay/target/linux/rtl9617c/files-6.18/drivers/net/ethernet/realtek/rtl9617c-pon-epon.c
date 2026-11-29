@@ -363,7 +363,7 @@ int rtl_pon_epon_traffic_locked(struct rtl9617c_pon *pon, bool enable)
 			ret = rtl_pon_fe_configure_locked(pon, false);
 	}
 	mutex_lock(&pon->lock);
-	if (enable && (!pon->puc_configured || !pon->pdc_configured ||
+	if (enable && (!pon->puc_configured || !pon->pdc_configured || pon->pdc_error ||
 		       !netif_running(pon->oam_endpoint.netdev))) {
 		ret = -EAGAIN;
 		goto unlock;

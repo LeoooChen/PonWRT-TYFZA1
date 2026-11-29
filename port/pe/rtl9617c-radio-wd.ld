@@ -3,6 +3,11 @@ SECTIONS
 {
     . = 0xbfc00000;
     .entry : { *(.entry) }
+    ASSERT(. <= 0xbfc00180, "PE startup overlaps Taroko exception vector")
+    . = 0xbfc00180;
+    .exception_vector : { *(.exception_vector) }
+    .entry_tail : { *(.entry_tail) }
+    ASSERT(. <= 0xbfc00380, "PE helpers overlap exception handler")
     . = 0xbfc00380;
     .exception : { *(.exception) }
     . = 0xbfc00400;

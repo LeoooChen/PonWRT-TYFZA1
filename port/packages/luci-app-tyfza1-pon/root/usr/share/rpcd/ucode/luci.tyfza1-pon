@@ -1,16 +1,40 @@
 #!/usr/bin/env ucode
 // SPDX-License-Identifier: GPL-2.0-or-later
 'use strict';
-import { readfile } from 'fs';
+import { glob, readfile } from 'fs';
+
+const lan_ports = ['lan1', 'lan2', 'lan3', 'lan4'];
 
 function read_value(path) {
 	let text = readfile(path);
 	return text == null ? null : trim(text);
 }
 
+function pon_netdevs() {
+	let names = [];
+	for (let path in glob('/sys/class/net/pon*') || []) {
+		let name = pop(split(path, '/'));
+		if (match(name, /^pon[0-9]+$/))
+			push(names, name);
+	}
+	return names;
+}
+
+function sum_counter(names, key) {
+	let total = 0, found = false;
+	for (let name in names) {
+		let value = read_value('/sys/class/net/' + name + '/statistics/' + key);
+		if (value != null) {
+			total += int(value, 10);
+			found = true;
+		}
+	}
+	return found ? '' + total : null;
+}
+
 function network_ports() {
 	let ports = [];
-	for (let name in ['lan1', 'lan2', 'lan3', 'lan4', 'pon0']) {
+	for (let name in [...lan_ports, 'pon0']) {
 		let path = '/sys/class/net/' + name + '/';
 		let port = { device: name, present: read_value(path + 'ifindex') != null };
 		for (let key in ['carrier', 'operstate', 'speed', 'duplex', 'address', 'mtu'])
@@ -87,6 +111,7 @@ const methods = {
 			const device = '/sys/bus/platform/devices/4f5500000.pon/';
 			const now_ms = +split(trim(readfile('/proc/uptime')), ' ')[0] * 1000;
 			const data_path = readfile(device + 'data_path');
+			const wan_ports = pon_netdevs();
 			return {
 				identity: {
 					onu_mac: read_value(device + 'onu_mac'),
@@ -111,10 +136,10 @@ const methods = {
 				pdc: readfile(device + 'pdc'),
 				llids: readfile(device + 'llid_table'),
 				deepq: fields(readfile('/sys/bus/platform/devices/4f4300000.ethernet/pon_deepq')),
-				wan_rx_packets: trim(readfile('/sys/class/net/pon0/statistics/rx_packets')),
-				wan_tx_packets: trim(readfile('/sys/class/net/pon0/statistics/tx_packets')),
-				lan_rx_errors: trim(readfile('/sys/class/net/lan1/statistics/rx_errors')),
-				lan_rx_dropped: trim(readfile('/sys/class/net/lan1/statistics/rx_dropped')),
+				wan_rx_packets: sum_counter(wan_ports, 'rx_packets'),
+				wan_tx_packets: sum_counter(wan_ports, 'tx_packets'),
+				lan_rx_errors: sum_counter(lan_ports, 'rx_errors'),
+				lan_rx_dropped: sum_counter(lan_ports, 'rx_dropped'),
 				oam_ports: oam_ports(now_ms),
 				ports: network_ports(),
 				queried_at: time()

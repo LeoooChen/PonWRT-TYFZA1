@@ -328,7 +328,7 @@ static int rtl_poll(struct napi_struct *napi, int budget)
 		/* Completion can deliver GRO packets; keep IRQs enabled for the stack. */
 		if (packets < budget && napi_complete_done(napi, packets)) {
 			spin_lock_irqsave(&priv->rx_lock, flags);
-			if (priv->rx_active)
+			if (priv->rx_active && !napi_is_scheduled(napi))
 				rtl_update(priv, 0x6110, 0xff, 0xff);
 			spin_unlock_irqrestore(&priv->rx_lock, flags);
 		}
@@ -428,9 +428,15 @@ static enum hrtimer_restart rtl_timer(struct hrtimer *timer)
 static irqreturn_t rtl_rx_irq(int irq, void *data)
 {
 	struct rtl_xram *priv = data;
+	unsigned long flags;
+	bool schedule;
 
+	spin_lock_irqsave(&priv->rx_lock, flags);
+	schedule = priv->rx_active && napi_schedule_prep(&priv->napi);
 	rtl_update(priv, 0x6110, 0xff, 0);
-	napi_schedule_irqoff(&priv->napi);
+	spin_unlock_irqrestore(&priv->rx_lock, flags);
+	if (schedule)
+		__napi_schedule_irqoff(&priv->napi);
 	return IRQ_HANDLED;
 }
 

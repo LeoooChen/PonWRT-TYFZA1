@@ -3,6 +3,7 @@
  * Hardware channel and filters reuse the original-backed native controls. */
 #ifndef RTL_AX_AP_MONITOR_H
 #define RTL_AX_AP_MONITOR_H
+#include <linux/sched.h>
 #include <linux/rtl9617c-wifi.h>
 #include "tx-format.h"
 #include "rate.h"
@@ -88,9 +89,11 @@ static int rtl_ax_cfo_radio_start(struct rtl_ax_ap *radio)
 		ap = rtl_ax_shared_crystal_ap;
 		if (ap) {
 			ret = rtl_ax_cfo_set_cap(&ap->io, &ap->cfo, ap->cfo.crystal_default);
+			if (!ret)
+				rtl_ax_cfo_digital(&ap->io, 0);
 			spin_lock_irqsave(&ap->command_lock, flags);
 			ap->cfo.sample_peer = 0;
-			ap->cfo.samples = ap->cfo.sum = 0;
+			memset(ap->cfo.samples, 0, sizeof(ap->cfo.samples));
 			spin_unlock_irqrestore(&ap->command_lock, flags);
 		}
 		if (!ret)
@@ -108,11 +111,12 @@ static void rtl_ax_cfo_radio_stop(struct rtl_ax_ap *radio)
 	mutex_lock(&rtl_ax_shared_crystal_lock);
 	if (radio->chip == RTL_AX_8852C) {
 		ret = rtl_ax_cfo_set_cap(&radio->io, &radio->cfo, radio->cfo.crystal_default);
+		rtl_ax_cfo_digital(&radio->io, 0);
 		if (ret)
 			dev_err(&radio->pdev->dev, "CFO trim reset failed: %d\n", ret);
 		spin_lock_irqsave(&radio->command_lock, flags);
 		radio->cfo.sample_peer = 0;
-		radio->cfo.samples = radio->cfo.sum = 0;
+		memset(radio->cfo.samples, 0, sizeof(radio->cfo.samples));
 		spin_unlock_irqrestore(&radio->command_lock, flags);
 		if (rtl_ax_shared_crystal_ap == radio)
 			rtl_ax_shared_crystal_ap = NULL;
@@ -145,11 +149,14 @@ static int rtl_ax_monitor_start(struct ieee80211_hw *hw)
 	radio->io.write32(radio, 0xce40, 0x2f);
 	rtl_ax_rx_open(radio->rx);
 	rtl_ax_tx_open(radio->tx);
+	rtl_ax_tx_ac_counters(radio->tx, radio->traffic_wmm.ac_seen);
+	radio->traffic_wmm.sample_ns = ktime_get_ns();
 	mutex_unlock(&radio->command_mutex);
 	rtl_ax_set_rts_threshold(hw, -1, hw->wiphy->rts_threshold);
+	radio->dm_tick = 0;
 	wiphy_delayed_work_queue(hw->wiphy, &radio->cleanup_work, 0);
 	wiphy_delayed_work_queue(hw->wiphy, &radio->ra_work, HZ);
-	wiphy_delayed_work_queue(hw->wiphy, &radio->dm_work, 2 * HZ);
+	wiphy_delayed_work_queue(hw->wiphy, &radio->dm_work, HZ / 2);
 	return 0;
 
 unlock:
@@ -178,11 +185,13 @@ static void rtl_ax_monitor_stop(struct ieee80211_hw *hw, bool suspend)
 	radio->dfs.enabled = false;
 	spin_unlock_irqrestore(&radio->command_lock, flags);
 	rtl_ax_update32(&radio->io, 0xce40, BIT(0), 0);
+	synchronize_net();
 	hrtimer_cancel(&radio->tx_batch_timer);
 	cancel_work_sync(&radio->tx_batch_dispatch);
 	tasklet_kill(&radio->tx_tasklet);
 	/* tasklet_kill may have suppressed a running callback's rerun. */
 	atomic_set(&radio->txq_schedule, 0);
+	radio->tx_tail_deadline = 0;
 	rtl_ax_update32(&radio->io, 0xc400, BIT(12), 0);
 	radio->beacon_enabled = false;
 	ret = rtl_ax_tx_pause(radio->tx);
@@ -377,6 +386,7 @@ static int rtl_ax_ap_start(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
 		return ret;
 	}
 	rtl_ax_port0_color(&radio->io, conf->he_bss_color.enabled ? conf->he_bss_color.color : 0);
+	rtl_ax_update32(&radio->io, 0x143ac, 0x003ff800, 0);
 	rtl_ax_receive_mode(&radio->io, 4);
 	/* RX radar can arrive while the firmware commands above are waiting. */
 	spin_lock_irqsave(&radio->command_lock, flags);
@@ -685,6 +695,82 @@ static int rtl_ax_rx_ba_remove(struct rtl_ax_ap *radio, unsigned int index)
 	return ret;
 }
 
+static struct rtl_ax_bfee_params rtl_ax_bfee_params(struct rtl_ax_ap *radio,
+						    struct ieee80211_sta *sta)
+{
+	const struct ieee80211_link_sta *link = &sta->deflink;
+	const struct ieee80211_sta_he_cap *he = &link->he_cap;
+	const u8 *phy = he->he_cap_elem.phy_cap_info;
+	struct rtl_ax_bfee_params params = {};
+	u8 dimensions, nss;
+
+	if (radio->chip != RTL_AX_8852C)
+		return params;
+	if (he->has_he) {
+		if (!(phy[3] & IEEE80211_HE_PHY_CAP3_SU_BEAMFORMER))
+			return params;
+		if (min_t(u8, radio->channel.bandwidth, link->bandwidth) == 3 &&
+		    (phy[0] & IEEE80211_HE_PHY_CAP0_CHANNEL_WIDTH_SET_160MHZ_IN_5G))
+			dimensions = (phy[5] & IEEE80211_HE_PHY_CAP5_BEAMFORMEE_NUM_SND_DIM_ABOVE_80MHZ_MASK) >> 3;
+		else
+			dimensions = phy[5] & IEEE80211_HE_PHY_CAP5_BEAMFORMEE_NUM_SND_DIM_UNDER_80MHZ_MASK;
+		params.he = true;
+		params.cb = !!(phy[6] & IEEE80211_HE_PHY_CAP6_CODEBOOK_SIZE_42_SU);
+	} else {
+		if (!link->vht_cap.vht_supported ||
+		    !(link->vht_cap.cap & IEEE80211_VHT_CAP_SU_BEAMFORMER_CAPABLE))
+			return params;
+		dimensions = (link->vht_cap.cap & IEEE80211_VHT_CAP_SOUNDING_DIMENSIONS_MASK) >>
+			     IEEE80211_VHT_CAP_SOUNDING_DIMENSIONS_SHIFT;
+	}
+	nss = link->smps_mode == IEEE80211_SMPS_STATIC ? 1 : min_t(u8, link->rx_nss, 2);
+	params.nr = min_t(u8, dimensions, RTL_AX_BFEE_MAX_STS);
+	params.nc = min_t(u8, nss ? nss - 1 : 0, params.nr);
+	params.rrsc = 0x11 | (link->ht_cap.ht_supported ? 0x2900U : 0) |
+		(link->vht_cap.vht_supported ? 0x290000U : 0) | (params.he ? 0x29000000U : 0);
+	return params;
+}
+
+static void rtl_ax_bfee_set_peer(struct rtl_ax_ap *radio, unsigned int macid,
+				struct rtl_ax_bfee_params params)
+{
+	struct rtl_ax_bfee_params shared[2] = {};
+	unsigned int id;
+	u16 csi[2];
+	u32 rrsc;
+
+	mutex_lock(&radio->command_mutex);
+	if (!params.rrsc && !radio->bfee[macid].rrsc)
+		goto unlock;
+	radio->bfee[macid] = params;
+	for (id = 1; id < ARRAY_SIZE(radio->bfee); id++) {
+		const struct rtl_ax_bfee_params *peer = &radio->bfee[id];
+		struct rtl_ax_bfee_params *common = &shared[peer->he];
+
+		if (!peer->rrsc)
+			continue;
+		if (!common->rrsc) {
+			*common = *peer;
+			continue;
+		}
+		common->nc = min(common->nc, peer->nc);
+		common->nr = min(common->nr, peer->nr);
+		common->cb &= peer->cb;
+		common->rrsc |= peer->rrsc;
+	}
+	if (!radio->bfee_active) {
+		radio->bfee_default[0] = radio->io.read16(radio->io.ctx, 0xcd88);
+		radio->bfee_default[1] = radio->io.read16(radio->io.ctx, 0xcd94);
+	}
+	for (id = 0; id < ARRAY_SIZE(shared); id++)
+		csi[id] = shared[id].rrsc ? rtl_ax_mac_bfee_encode(&shared[id]) : radio->bfee_default[id];
+	rrsc = shared[0].rrsc | shared[1].rrsc;
+	rtl_ax_mac_bfee_peer(&radio->io, csi[0], csi[1], rrsc ? rrsc : 0x29292911);
+	radio->bfee_active = !!rrsc;
+unlock:
+	mutex_unlock(&radio->command_mutex);
+}
+
 static int rtl_ax_station_release(struct rtl_ax_ap *radio, unsigned int macid)
 {
 	u8 command[4], cam[60];
@@ -937,6 +1023,7 @@ static int rtl_ax_station_remove(struct ieee80211_hw *hw, struct ieee80211_vif *
 	radio->retired_stations[macid].aid = vif->type == NL80211_IFTYPE_STATION ? vif->cfg.aid : sta->aid;
 	radio->retired_stations[macid].client = vif->type == NL80211_IFTYPE_STATION;
 	radio->peer_authorized[macid] = false;
+	rtl_ax_bfee_set_peer(radio, macid, (struct rtl_ax_bfee_params){});
 	rtl_ax_tx_peer_authorized(radio->tx, macid, false);
 	radio->retired_stations[macid].pending = true;
 	radio->retired_stations[macid].mesh = vif->type == NL80211_IFTYPE_MESH_POINT;
@@ -1033,6 +1120,7 @@ connected:
 	station->macid = id;
 	station->mesh = vif->type == NL80211_IFTYPE_MESH_POINT;
 	__set_bit(id, radio->station_ids);
+	rtl_ax_rx_physts_reset(radio->rx, id);
 	memset(&radio->tx_ba[id], 0, sizeof(radio->tx_ba[id]));
 	ether_addr_copy(radio->tx_ba[id].address, sta->addr);
 	if (client) rtl_ax_client_cam(cam, id, vif->addr, sta->addr, vif->cfg.aid, true, true);
@@ -1092,9 +1180,10 @@ connected:
 			traffic->amsdu_bytes = traffic->max_bytes;
 			rtl_ax_tx_peer_counters(radio->tx, id, &traffic->tx_seen, &traffic->packets_seen);
 			traffic->rx_seen = rtl_ax_rx_peer_bytes(radio->rx, id);
+			traffic->sample_ns = ktime_get_ns();
 			rtl_ax_tx_peer_amsdu(radio->tx, id, rtl_ax_amsdu_queue_policy(
 				traffic->amsdu_bytes, traffic->amsdu_num, traffic->bandwidth, traffic->band5g,
-				traffic->tx_kbits, traffic->rx_kbits));
+				traffic->tx_kbits, traffic->rx_kbits, sta->max_amsdu_subframes));
 			memset(radio->ra_feedback[id], 0, 8);
 			rtl_ax_tx_peer_rate(radio->tx, id, rate, caps);
 			/* Firmware is the only rate controller; do not retain Minstrel's
@@ -1122,6 +1211,7 @@ connected:
 		if (ret) goto remove;
 		rtl_ax_tx_peer_preload(radio->tx, id, true);
 	}
+	rtl_ax_bfee_set_peer(radio, id, rtl_ax_bfee_params(radio, sta));
 	radio->station_added++;
 	dev_info(&radio->pdev->dev, "native %s peer MACID%u AID%u connected\n",
 		client ? "STA" : "AP", id, client ? vif->cfg.aid : sta->aid);
@@ -1161,11 +1251,15 @@ static int rtl_ax_sta_state(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
 	}
 	if (new == IEEE80211_STA_AUTHORIZED) {
 		struct rtl_ax_station *station = (void *)sta->drv_priv;
+		unsigned long flags;
 
 		/* The PE counters outlive a station and its MACID assignment. */
 		for (unsigned int tid = 0; tid < ARRAY_SIZE(station->ba_ni_seen); tid++)
 			station->ba_ni_seen[tid] = rtl_ax_tx_ni_activity(radio->tx, macid, tid);
-		radio->peer_authorized[macid] = true;
+		spin_lock_irqsave(&radio->command_lock, flags);
+		radio->cfo.samples[macid] = (struct rtl_ax_cfo_samples){};
+		WRITE_ONCE(radio->peer_authorized[macid], true);
+		spin_unlock_irqrestore(&radio->command_lock, flags);
 		rtl_ax_tx_peer_authorized(radio->tx, macid, true);
 		rtl_ax_offload_ready(radio);
 	} else if (old == IEEE80211_STA_AUTHORIZED) {
@@ -1420,7 +1514,14 @@ static void rtl_ax_monitor_tx(struct ieee80211_hw *hw,
 
 #define RTL_AX_TXQ_OWNED BIT(0)
 #define RTL_AX_TXQ_RERUN BIT(1)
-#define RTL_AX_HE160_TX_BATCH_US 240
+#define RTL_AX_TXQ_EXPEDITE BIT(2)
+#define RTL_AX_TXQ_FLUSH BIT(3)
+#define RTL_AX_HE160_TX_BATCH_US 300
+#define RTL_AX_HE160_TX_RX_BATCH_US 800
+#define RTL_AX_HE160_TX_BULK_RX_BATCH_US 1600
+#define RTL_AX_HE160_TX_BATCH_FRAMES 8
+#define RTL_AX_HE160_TX_BIDIR_BATCH_FRAMES 6
+#define RTL_AX_HE160_TX_TAIL_BYTES 9500
 #define RTL_AX_HE160_TX_BATCH_CPU 1
 #define RTL_AX_HE160_TX_BATCH_ALT_CPU 3
 
@@ -1429,22 +1530,58 @@ static void rtl_ax_tx_queues(struct tasklet_struct *tasklet)
 	struct rtl_ax_ap *radio = from_tasklet(radio, tasklet, tx_tasklet);
 	struct ieee80211_hw *hw = radio->hw;
 	struct ieee80211_txq *queue;
-	unsigned int ac;
+	unsigned int ac, flags;
+	bool flush_tail, rearm_tail = false;
 
 	/* Keep ownership while running: another CPU records a rerun instead
 	 * of scheduling this busy tasklet on its own softirq queue. */
-	atomic_andnot(RTL_AX_TXQ_RERUN, &radio->txq_schedule);
+	flags = atomic_fetch_andnot(RTL_AX_TXQ_RERUN | RTL_AX_TXQ_EXPEDITE |
+				    RTL_AX_TXQ_FLUSH, &radio->txq_schedule);
 	if (!READ_ONCE(radio->monitor_started))
 		goto complete;
 	/* An owned tasklet serves credit wakes without a new timer dispatch. */
-	rtl_ax_tx_take_credit_wake(radio->tx);
+	flush_tail = !(flags & RTL_AX_TXQ_EXPEDITE) || (flags & RTL_AX_TXQ_FLUSH);
+	if (rtl_ax_tx_take_credit_wake(radio->tx) ||
+	    (radio->tx_tail_deadline &&
+	     ktime_compare(ktime_get(), radio->tx_tail_deadline) >= 0))
+		flush_tail = true;
+	if (flush_tail)
+		radio->tx_tail_deadline = 0;
 	rcu_read_lock();
 	for (ac = 0; ac < hw->queues; ac++) {
+		struct ieee80211_txq *deferred = NULL;
+
 		ieee80211_txq_schedule_start(hw, ac);
 		while ((queue = ieee80211_next_txq(hw, ac))) {
 			struct ieee80211_tx_control control = { .sta = queue->sta };
 			struct sk_buff *skb;
 			struct rtl_ax_station *station = queue->sta ? (void *)queue->sta->drv_priv : NULL;
+			bool keep_tail;
+			unsigned long keep = 0;
+
+			if (queue == deferred) {
+				ieee80211_return_txq(hw, queue, false);
+				break;
+			}
+			keep_tail = !flush_tail && station && !queue->tid &&
+				    ac == IEEE80211_AC_BE &&
+				    queue->vif->type == NL80211_IFTYPE_AP &&
+				    READ_ONCE(radio->channel.bandwidth) == 3 &&
+				    READ_ONCE(radio->tx_ba[station->macid].aggregation[0]);
+			if (keep_tail) {
+				unsigned long df = 0, db = 0;
+
+				ieee80211_txq_get_depth(queue, &df, &db);
+				if (df <= 1 && db < RTL_AX_HE160_TX_TAIL_BYTES) {
+					if (df)
+						rearm_tail = true;
+					if (!deferred)
+						deferred = queue;
+					ieee80211_return_txq(hw, queue, false);
+					continue;
+				}
+				keep = df > 1 ? df - 1 : 1;
+			}
 
 			/* A stop/wake can schedule an empty TXQ. Start BA only for a
 			 * dequeued packet, otherwise an idle timeout restarts itself. */
@@ -1462,12 +1599,50 @@ static void rtl_ax_tx_queues(struct tasklet_struct *tasklet)
 					ieee80211_start_tx_ba_session(queue->sta, queue->tid, 0);
 				}
 				rtl_ax_monitor_tx(hw, &control, skb);
+				if (keep_tail && !--keep) {
+					unsigned long df = 0, db = 0;
+
+					ieee80211_txq_get_depth(queue, &df, &db);
+					if (df > 1) {
+						keep = df - 1;
+					} else if (df == 1 && db >= RTL_AX_HE160_TX_TAIL_BYTES) {
+						keep = 1;
+					} else {
+						if (df)
+							rearm_tail = true;
+						if (!deferred)
+							deferred = queue;
+						break;
+					}
+				}
 			}
 			ieee80211_return_txq(hw, queue, false);
 			if (ieee80211_queue_stopped(hw, ac))
 				break;
 		}
 		ieee80211_txq_schedule_end(hw, ac);
+	}
+	/* A competing TXQ may expedite repeatedly. Preserve the first tail's
+	 * deadline even when this pass reruns without arming the timer. */
+	if (rearm_tail && !radio->tx_tail_deadline)
+		radio->tx_tail_deadline = ktime_add_us(ktime_get(),
+			READ_ONCE(radio->tx_batch_us) ?: RTL_AX_HE160_TX_BATCH_US);
+	else if (!rearm_tail)
+		radio->tx_tail_deadline = 0;
+	if (rearm_tail && READ_ONCE(radio->monitor_started) &&
+	    !(atomic_read(&radio->txq_schedule) &
+	      (RTL_AX_TXQ_EXPEDITE | RTL_AX_TXQ_FLUSH)) &&
+	    !rtl_ax_tx_credit_wake_pending(radio->tx)) {
+		hrtimer_start(&radio->tx_batch_timer, radio->tx_tail_deadline,
+			      HRTIMER_MODE_ABS_PINNED_SOFT);
+		smp_mb();
+		if (((atomic_read(&radio->txq_schedule) &
+		      (RTL_AX_TXQ_EXPEDITE | RTL_AX_TXQ_FLUSH)) ||
+		     rtl_ax_tx_credit_wake_pending(radio->tx)) &&
+		    hrtimer_try_to_cancel(&radio->tx_batch_timer) > 0)
+			tasklet_schedule(&radio->tx_tasklet);
+		rcu_read_unlock();
+		return;
 	}
 	rcu_read_unlock();
 complete:
@@ -1485,9 +1660,8 @@ static void rtl_ax_tx_batch_dispatch(struct work_struct *work)
 	tasklet_schedule(&radio->tx_tasklet);
 }
 
-static enum hrtimer_restart rtl_ax_tx_batch_timer(struct hrtimer *timer)
+static void rtl_ax_tx_batch_kick(struct rtl_ax_ap *radio)
 {
-	struct rtl_ax_ap *radio = container_of(timer, struct rtl_ax_ap, tx_batch_timer);
 	unsigned int cpu = READ_ONCE(radio->tx_batch_cpu);
 
 	/* Both TX CPUs avoid the radio IRQ on CPU0 and the NI poller on CPU2. */
@@ -1495,6 +1669,14 @@ static enum hrtimer_restart rtl_ax_tx_batch_timer(struct hrtimer *timer)
 		queue_work_on(cpu, system_bh_wq, &radio->tx_batch_dispatch);
 	else
 		tasklet_schedule(&radio->tx_tasklet);
+}
+
+static enum hrtimer_restart rtl_ax_tx_batch_timer(struct hrtimer *timer)
+{
+	struct rtl_ax_ap *radio = container_of(timer, struct rtl_ax_ap, tx_batch_timer);
+
+	atomic_or(RTL_AX_TXQ_FLUSH, &radio->txq_schedule);
+	rtl_ax_tx_batch_kick(radio);
 	return HRTIMER_NORESTART;
 }
 
@@ -1502,35 +1684,64 @@ static void rtl_ax_wake_tx_queue(struct ieee80211_hw *hw, struct ieee80211_txq *
 {
 	struct rtl_ax_ap *radio = rtl_ax_monitor_radio(hw);
 	struct rtl_ax_station *sta = queue->sta ? (void *)queue->sta->drv_priv : NULL;
+	unsigned long depth_frames = 0, depth_bytes = 0;
+	unsigned int request = RTL_AX_TXQ_OWNED | RTL_AX_TXQ_RERUN;
+	bool batchable;
 
-	if (READ_ONCE(radio->monitor_started) &&
-	    !(atomic_fetch_or(RTL_AX_TXQ_OWNED | RTL_AX_TXQ_RERUN,
-			      &radio->txq_schedule) & RTL_AX_TXQ_OWNED)) {
-		bool credit_wake = rtl_ax_tx_take_credit_wake(radio->tx);
-
-		/* Let successive local sends form A-MSDUs before softirq drains BE. */
-		if (sta && !queue->tid && queue->vif->type == NL80211_IFTYPE_AP &&
+	rcu_read_lock();
+	if (!READ_ONCE(radio->monitor_started))
+		goto unlock;
+	batchable = sta && !queue->tid && queue->ac == IEEE80211_AC_BE &&
+		    queue->vif->type == NL80211_IFTYPE_AP &&
 		    READ_ONCE(radio->channel.bandwidth) == 3 &&
-		    READ_ONCE(radio->tx_ba[sta->macid].aggregation[0])) {
+		    READ_ONCE(radio->tx_ba[sta->macid].aggregation[0]);
+	if (batchable)
+		ieee80211_txq_get_depth(queue, &depth_frames, &depth_bytes);
+	if (!batchable)
+		request |= RTL_AX_TXQ_EXPEDITE | RTL_AX_TXQ_FLUSH;
+	else if (depth_frames >= (READ_ONCE(radio->tx_batch_frames) ?: RTL_AX_HE160_TX_BATCH_FRAMES))
+		request |= RTL_AX_TXQ_EXPEDITE;
+	if (!(atomic_fetch_or(request, &radio->txq_schedule) & RTL_AX_TXQ_OWNED)) {
+		/* Let successive local sends form A-MSDUs before softirq drains BE. */
+		if (batchable) {
 			unsigned int cpu = RTL_AX_HE160_TX_BATCH_CPU;
+			unsigned int batch_us = READ_ONCE(radio->tx_batch_us) ?: RTL_AX_HE160_TX_BATCH_US;
 
-			/* Keep batches already in the alternate TX softirq
-			 * on that CPU so the sender's CPU stays available. */
-			if (in_serving_softirq() &&
-			    smp_processor_id() == RTL_AX_HE160_TX_BATCH_ALT_CPU)
+			/* Keep batches off a busy sender CPU (including softirq bridge
+			 * UDP drain on CPU2), without colliding if drain ran on alt CPU. */
+			if (smp_processor_id() != RTL_AX_HE160_TX_BATCH_ALT_CPU &&
+			    !idle_cpu(RTL_AX_HE160_TX_BATCH_CPU) &&
+			    cpu_online(RTL_AX_HE160_TX_BATCH_ALT_CPU) &&
+			    idle_cpu(RTL_AX_HE160_TX_BATCH_ALT_CPU))
+				cpu = RTL_AX_HE160_TX_BATCH_ALT_CPU;
+			/* Bulk downlink arrives via CPU2's bridge worker, hiding the
+			 * local sender on CPU1. Keep its descriptor drain on CPU3. */
+			if (READ_ONCE(radio->traffic_peer) == sta->macid &&
+			    READ_ONCE(radio->traffic[sta->macid].mode) == 1 &&
+			    cpu_online(RTL_AX_HE160_TX_BATCH_ALT_CPU))
 				cpu = RTL_AX_HE160_TX_BATCH_ALT_CPU;
 			WRITE_ONCE(radio->tx_batch_cpu, cpu);
-			/* Credit recovery already has queued frames to drain. */
-			if (credit_wake)
-				rtl_ax_tx_batch_timer(&radio->tx_batch_timer);
-			else
-				hrtimer_start(&radio->tx_batch_timer,
-					      ns_to_ktime(RTL_AX_HE160_TX_BATCH_US * NSEC_PER_USEC),
-					      HRTIMER_MODE_REL_PINNED_SOFT);
+			if (rtl_ax_tx_take_credit_wake(radio->tx) ||
+			    (atomic_read(&radio->txq_schedule) & RTL_AX_TXQ_EXPEDITE)) {
+				rtl_ax_tx_batch_kick(radio);
+				goto unlock;
+			}
+			hrtimer_start(&radio->tx_batch_timer,
+				      ns_to_ktime(batch_us * NSEC_PER_USEC),
+				      HRTIMER_MODE_REL_PINNED_SOFT);
+			/* Publish the armed timer before checking for a racing wake. */
+			smp_mb();
 		} else {
 			tasklet_schedule(&radio->tx_tasklet);
+			goto unlock;
 		}
 	}
+	if (((atomic_read(&radio->txq_schedule) & RTL_AX_TXQ_EXPEDITE) ||
+	     rtl_ax_tx_credit_wake_pending(radio->tx)) &&
+	    hrtimer_try_to_cancel(&radio->tx_batch_timer) > 0)
+		rtl_ax_tx_batch_kick(radio);
+unlock:
+	rcu_read_unlock();
 }
 
 static int rtl_ax_net_setup_tc(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
@@ -1710,6 +1921,7 @@ static void rtl_ax_ra_update_work(struct wiphy *wiphy, struct wiphy_work *work)
 	for (id = 1; id < 128; id++) {
 		struct ieee80211_sta *sta;
 		u8 command[16], cmac[68] = {}, join[4];
+		struct rtl_ax_bfee_params bfee = {};
 		u32 rate, caps;
 		bool configured, he;
 		int ret = 0;
@@ -1719,6 +1931,8 @@ static void rtl_ax_ra_update_work(struct wiphy *wiphy, struct wiphy_work *work)
 		rcu_read_lock();
 		sta = ieee80211_find_sta_by_ifaddr(radio->hw, radio->tx_ba[id].address, radio->sta_vif ? radio->sta_vif->addr : radio->ap_vif->addr);
 		configured = sta && rtl_ax_ra_peer(radio, sta, id, command, &rate, &caps, true);
+		if (configured)
+			bfee = rtl_ax_bfee_params(radio, sta);
 		he = configured && sta->deflink.he_cap.has_he;
 		if (configured)
 			rtl_ax_station_join(join, id, min_t(unsigned int, radio->channel.bandwidth,
@@ -1744,7 +1958,10 @@ static void rtl_ax_ra_update_work(struct wiphy *wiphy, struct wiphy_work *work)
 			radio->ra_updates[id]++;
 		}
 		spin_unlock_irqrestore(&radio->command_lock, flags);
-		if (!ret) rtl_ax_tx_peer_rate(radio->tx, id, rate, caps);
+		if (!ret) {
+			rtl_ax_bfee_set_peer(radio, id, bfee);
+			rtl_ax_tx_peer_rate(radio->tx, id, rate, caps);
+		}
 		else dev_err(&radio->pdev->dev, "MACID%u capability update failed: %d\n", id, ret);
 	}
 }
@@ -1763,8 +1980,11 @@ static void rtl_ax_link_sta_rc_update(struct ieee80211_hw *hw, struct ieee80211_
 
 static void rtl_ax_traffic_update(struct rtl_ax_ap *radio)
 {
-	unsigned int id;
-	u32 total_tx = 0, total_rx = 0, ac[4];
+	u64 now_ns = ktime_get_ns();
+	u64 total = 0, peak = 0;
+	unsigned int id, best = 0, previous = radio->traffic_peer;
+	unsigned int peers = 0;
+	u32 ac[4];
 	bool was_wmm = radio->traffic_wmm.enabled;
 	for (id = 1; id < 128; id++) {
 		struct rtl_ax_traffic_peer *p = &radio->traffic[id];
@@ -1773,12 +1993,18 @@ static void rtl_ax_traffic_update(struct rtl_ax_ap *radio)
 		u8 feedback[8];
 		unsigned long flags;
 		if (!radio->ra_registered[id]) continue;
+		peers++;
 		rtl_ax_tx_peer_counters(radio->tx, id, &tx, &packets);
-		rtl_ax_traffic_sample(p, tx, rtl_ax_rx_peer_bytes(radio->rx, id), packets);
+		rtl_ax_traffic_sample(p, tx, rtl_ax_rx_peer_bytes(radio->rx, id), packets, now_ns);
 		spin_lock_irqsave(&radio->command_lock, flags);
 		memcpy(feedback, radio->ra_feedback[id], sizeof(feedback));
 		spin_unlock_irqrestore(&radio->command_lock, flags);
-		total_tx += p->tx_kbits; total_rx += p->rx_kbits;
+		u64 throughput = (u64)p->tx_kbits + p->rx_kbits;
+		total += throughput;
+		if (throughput > peak || (throughput == peak && id == previous)) {
+			peak = throughput;
+			best = id;
+		}
 		p->rate = (feedback[5] & 3) << 7 | (feedback[4] & 127);
 		rcu_read_lock();
 		sta = ieee80211_find_sta_by_ifaddr(radio->hw, radio->tx_ba[id].address, radio->ap_vif->addr);
@@ -1787,16 +2013,16 @@ static void rtl_ax_traffic_update(struct rtl_ax_ap *radio)
 			p->nss = sta->deflink.smps_mode == IEEE80211_SMPS_STATIC ? 1 : sta->deflink.rx_nss;
 			/* Actual mib_table has amsdu_pps default0; no forced policy. */
 			rtl_ax_traffic_amsdu(p, 0);
-			sta->max_amsdu_subframes = p->amsdu_num ? 9 : 1;
-			sta->deflink.agg.max_rc_amsdu_len = p->amsdu_bytes;
+			/* A zero length limit means unlimited to mac80211. */
+			WRITE_ONCE(sta->deflink.agg.max_rc_amsdu_len, p->amsdu_num ? p->amsdu_bytes : 1);
 			rtl_ax_tx_peer_amsdu(radio->tx, id, rtl_ax_amsdu_queue_policy(
 				p->amsdu_bytes, p->amsdu_num, p->bandwidth, p->band5g,
-				p->tx_kbits, p->rx_kbits));
+				p->tx_kbits, p->rx_kbits, READ_ONCE(sta->max_amsdu_subframes)));
 		}
 		rcu_read_unlock();
 	}
 	rtl_ax_tx_ac_counters(radio->tx, ac);
-	rtl_ax_traffic_wmm_update(&radio->traffic_wmm, ac);
+	rtl_ax_traffic_wmm_update(&radio->traffic_wmm, ac, now_ns);
 	rtl_ax_tx_wmm(radio->tx, rtl_ax_traffic_wmm_quota(&radio->traffic_wmm,
 		radio->chip == RTL_AX_8852C ? 2048 : 1024));
 	if (radio->traffic_wmm.enabled && !was_wmm) {
@@ -1807,63 +2033,106 @@ static void rtl_ax_traffic_update(struct rtl_ax_ap *radio)
 		radio->io.write32(radio->io.ctx, 0xc300, radio->traffic_edca_saved[0]);
 		radio->io.write32(radio->io.ctx, 0xc304, radio->traffic_edca_saved[1]);
 	}
-	for (id = 1; id < 128; id++) {
-		struct rtl_ax_traffic_peer *p = &radio->traffic[id];
-		if (!radio->ra_registered[id]) continue;
-		if (((p->tx_kbits + p->rx_kbits) >> 10) * 100 /
-		    ((total_tx >> 10) + (total_rx >> 10) + 1) >= 25) radio->traffic_peer = id;
-	}
-	id = radio->traffic_peer;
-	if (id && radio->ra_registered[id] && !radio->traffic_wmm.enabled) {
-		u16 window = rtl_ax_rx_ba_size(radio->rx, id, 0);
-		u32 edca = rtl_ax_traffic_edca(&radio->traffic[id], !!window, window,
-			rtl_ax_tx_peer_flows(radio->tx, id), radio->environment.nhm_cca_ratio, &radio->traffic_busy);
-		radio->io.write32(radio->io.ctx, 0xc300, edca);
+	id = peak && peak * 4 >= total ? best : 0;
+	radio->traffic_peer = id;
+	{
+		unsigned int batch_us = RTL_AX_HE160_TX_BATCH_US;
+		unsigned int batch_frames = RTL_AX_HE160_TX_BATCH_FRAMES;
+
+		if (id && radio->traffic[id].mode == 2) {
+			const struct rtl_ax_traffic_peer *peer = &radio->traffic[id];
+
+			batch_us = RTL_AX_HE160_TX_RX_BATCH_US;
+			if (peers == 1 && !radio->traffic_wmm.enabled && peer->he &&
+			    peer->bandwidth == 3 && peer->rx_kbits > (1024U << 10))
+				batch_us = RTL_AX_HE160_TX_BULK_RX_BATCH_US;
+		}
+		if (id && !radio->traffic_wmm.enabled) {
+			struct rtl_ax_traffic_peer *peer = &radio->traffic[id];
+			u16 window = rtl_ax_rx_ba_size(radio->rx, id, 0);
+			u32 edca = rtl_ax_traffic_edca(peer, !!window, window,
+				rtl_ax_tx_peer_flows(radio->tx, id), radio->environment.nhm_cca_ratio, &radio->traffic_busy);
+			if (radio->chip == RTL_AX_8852C && peer->he && peer->bandwidth == 3 &&
+			    edca == 0x0138642b && peer->tx_kbits > (100 << 10)) {
+				if (peer->rx_kbits >= 1024) {
+					edca = 0x0138863f;
+					batch_frames = RTL_AX_HE160_TX_BIDIR_BATCH_FRAMES;
+				} else {
+					edca = 0x01ff4322;
+				}
+			}
+			if (radio->io.read32(radio->io.ctx, 0xc300) != edca)
+				radio->io.write32(radio->io.ctx, 0xc300, edca);
+		} else if (!id && !radio->traffic_wmm.enabled && (previous || was_wmm) &&
+			   (radio->edca_valid & BIT(IEEE80211_AC_BE))) {
+			radio->traffic_busy = false;
+			if (radio->io.read32(radio->io.ctx, 0xc300) != radio->edca_words[IEEE80211_AC_BE])
+				radio->io.write32(radio->io.ctx, 0xc300, radio->edca_words[IEEE80211_AC_BE]);
+		}
+		WRITE_ONCE(radio->tx_batch_us, batch_us);
+		WRITE_ONCE(radio->tx_batch_frames, batch_frames);
 	}
 }
 
 static void rtl_ax_cfo_watchdog(struct rtl_ax_ap *radio)
 {
 	struct rtl_ax_cfo *cfo = &radio->cfo;
-	unsigned int peer = 0, count;
+	unsigned int id, peer = 0, peers = 0, count = 0;
 	unsigned long flags;
-	int average = 0, cap, step, ret;
-
-	if (radio->ap_started && !radio->mesh_started && radio->channel.bandwidth == 3 &&
-	    !radio->scanning && bitmap_weight(radio->station_ids, 128) == 1) {
-		peer = find_first_bit(radio->station_ids, 128);
-		if (!radio->peer_authorized[peer])
-			peer = 0;
-	}
+	int sum = 0, cap, step, ret;
 
 	mutex_lock(&rtl_ax_shared_crystal_lock);
-	if (!independent_xtal && rtl_ax_shared_crystal_2g)
-		peer = 0;
 	spin_lock_irqsave(&radio->command_lock, flags);
-	count = cfo->sample_peer == peer ? cfo->samples : 0;
-	if (count)
-		average = cfo->sum / (int)count;
-	cfo->sample_peer = peer;
-	cfo->samples = cfo->sum = 0;
+	if (radio->ap_started && !radio->mesh_started && !radio->scanning)
+		for_each_set_bit(id, radio->station_ids, 128)
+			if (radio->peer_authorized[id]) {
+				peer = id;
+				peers++;
+				sum += cfo->samples[id].sum;
+				count += cfo->samples[id].count;
+			}
+
+	cfo->sample_peer = peers == 1 ? peer : 0;
+	memset(cfo->samples, 0, sizeof(cfo->samples));
 	spin_unlock_irqrestore(&radio->command_lock, flags);
 
 	cap = cfo->crystal_current;
-	if (!peer) {
+	if (!peers) {
 		cap = cfo->crystal_default;
+		rtl_ax_cfo_digital(&radio->io, 0);
 	} else if (count >= 8) {
+		int average = sum / (int)count;
+
 		cfo->last = average;
-		/* A TYFZA1 trim step is about 6 kHz. A 4 kHz deadband
-		 * keeps a settled oscillator between adjacent cap values. */
-		if (abs(average) >= 16) {
+		/* A TYFZA1 trim step is up to ~8.5 kHz (~34 Q2_kHz). A 6 kHz deadband
+		 * avoids cap ping-pong while digital CFO tracks the residual. */
+		if (peers == 1 && (independent_xtal || !rtl_ax_shared_crystal_2g) &&
+		    abs(average) >= 24) {
 			step = abs(average) > cfo->threshold[2] ? cfo->step[2] : cfo->step[0];
 			cap = clamp_t(int, cap + (average < 0 ? -step : step),
 				cfo->crystal_lower, cfo->crystal_upper);
 		}
+		rtl_ax_cfo_digital(&radio->io, cap == cfo->crystal_current ? average : 0);
 	}
 	ret = rtl_ax_cfo_set_cap(&radio->io, cfo, cap);
 	mutex_unlock(&rtl_ax_shared_crystal_lock);
 	if (ret)
 		dev_err_ratelimited(&radio->pdev->dev, "CFO trim failed: %d\n", ret);
+}
+
+static int rtl_ax_rf_runtime_update(struct rtl_ax_ap *radio)
+{
+	int ret = rtl_ax_rf_runtime_sample(&radio->io, &radio->rf_runtime);
+
+	if (ret <= 0)
+		return ret;
+	if (!rtl_ax_tx_running(radio->tx))
+		return 0;
+	ret = rtl_ax_tx_pause(radio->tx);
+	if (!ret)
+		ret = rtl_ax_rf_runtime_lck(&radio->io, radio->chip, &radio->rf_runtime);
+	rtl_ax_tx_open(radio->tx);
+	return ret;
 }
 
 static void rtl_ax_dm_work(struct wiphy *wiphy, struct wiphy_work *work)
@@ -1876,62 +2145,68 @@ static void rtl_ax_dm_work(struct wiphy *wiphy, struct wiphy_work *work)
 	/* Wiphy work shares start/stop/STA serialization; command_mutex
 	 * also excludes sysfs/channel RFK while the meter and LCK use RF IO. */
 	mutex_lock(&radio->command_mutex);
-	radio->rf_runtime.result = rtl_ax_rf_runtime_update(&radio->io,
-		radio->chip, &radio->rf_runtime);
-	if (!radio->rf_runtime.result)
-		radio->rf_runtime.result = rtl_ax_rxdck_tracking_locked(radio);
-	if (!radio->rf_runtime.result && radio->chip == RTL_AX_8192XB)
-		radio->rf_runtime.result = rtl_ax_xb_op5k_track(&radio->io, &radio->xb_op5k);
-	if (radio->rf_runtime.result)
-		dev_err(&radio->pdev->dev, "RF watchdog failed: %d\n", radio->rf_runtime.result);
-	if (radio->channel.configured) {
-		u8 rssi_min = 255;
-		unsigned int i;
-		bool linked = false;
+	if (!(radio->dm_tick++ % 20)) {
+		radio->rf_runtime.result = rtl_ax_rf_runtime_update(radio);
+		if (!radio->rf_runtime.result)
+			radio->rf_runtime.result = rtl_ax_rxdck_tracking_locked(radio);
+		if (!radio->rf_runtime.result && radio->chip == RTL_AX_8192XB)
+			radio->rf_runtime.result = rtl_ax_xb_op5k_track(&radio->io, &radio->xb_op5k);
+		if (radio->rf_runtime.result)
+			dev_err(&radio->pdev->dev, "RF watchdog failed: %d\n", radio->rf_runtime.result);
+		if (radio->channel.configured) {
+			u8 rssi_min = 255;
+			unsigned int i;
+			bool linked = false, sampled = false;
 
-		spin_lock_irqsave(&radio->command_lock, flags);
-		for (i = 1; i < 128; i++) {
-			u8 rssi;
+			spin_lock_irqsave(&radio->command_lock, flags);
+			for (i = 1; i < 128; i++) {
+				u8 rssi;
 
-			if (!radio->ra_registered[i]) continue;
-			linked = true;
-			rssi = rtl_ax_bb_rssi(&radio->ra_rssi_state[i]);
-			if (rssi < rssi_min) rssi_min = rssi;
+				if (!radio->ra_registered[i]) continue;
+				linked = true;
+				if (!radio->ra_rssi_samples[i]) continue;
+				sampled = true;
+				rssi = rtl_ax_bb_rssi(&radio->ra_rssi_state[i]);
+				if (rssi < rssi_min) rssi_min = rssi;
+			}
+			spin_unlock_irqrestore(&radio->command_lock, flags);
+			if (!linked || sampled) {
+				if (!linked) rssi_min = 0;
+				rtl_ax_dig_update(&radio->io, &radio->dig, radio->chip, linked, rssi_min,
+					radio->chip == RTL_AX_8852C ? rtl_ax_environment_loss(
+						radio->channel.external_loss[0], radio->channel.external_loss[1]) : 0,
+					ktime_get_boottime_seconds());
+				rtl_ax_bb_dm_edcca_update(&radio->io, &radio->bb_dm, linked, rssi_min);
+			}
 		}
-		spin_unlock_irqrestore(&radio->command_lock, flags);
-		if (!linked) rssi_min = 0;
-		rtl_ax_dig_update(&radio->io, &radio->dig, radio->chip, linked, rssi_min,
-			radio->chip == RTL_AX_8852C ? rtl_ax_environment_loss(
-				radio->channel.external_loss[0], radio->channel.external_loss[1]) : 0,
-			ktime_get_boottime_seconds());
-		rtl_ax_bb_dm_edcca_update(&radio->io, &radio->bb_dm, linked, rssi_min);
-	}
-	if (radio->channel.configured) {
-		u32 traffic = rtl_ax_tx_traffic_bytes(radio->tx) + rtl_ax_rx_traffic_bytes(radio->rx);
-		u64 now = ktime_get_boottime_ns() / 1000000;
+		if (radio->channel.configured) {
+			u32 traffic = rtl_ax_tx_traffic_bytes(radio->tx) + rtl_ax_rx_traffic_bytes(radio->rx);
+			u64 now = ktime_get_boottime_ns() / 1000000;
 
-		if (env->background_started) {
-			rtl_ax_environment_sample(&radio->io, env, radio->channel.bandwidth);
-			env->throughput = div_u64((u64)(u32)(traffic - env->traffic_previous) * 8,
-				(now - env->traffic_time_ms) * 1000);
+			if (env->background_started) {
+				rtl_ax_environment_sample(&radio->io, env, radio->channel.bandwidth);
+				env->throughput = div_u64((u64)(u32)(traffic - env->traffic_previous) * 8,
+					(now - env->traffic_time_ms) * 1000);
+			}
+			if (radio->chip == RTL_AX_8852C) rtl_ax_environment_false_alarms(&radio->io, env);
+			spin_lock_irqsave(&radio->command_lock, flags);
+			if (radio->dfs.enabled)
+				rtl_ax_dfs_dynamic(&radio->dfs, env->throughput,
+					env->nhm_idle_ratio, env->nhm_noise_ratio, env->false_alarms);
+			spin_unlock_irqrestore(&radio->command_lock, flags);
+			env->traffic_previous = traffic;
+			env->traffic_time_ms = now;
+			rtl_ax_environment_trigger(&radio->io, env,
+				radio->chip == RTL_AX_8852C ? rtl_ax_environment_loss(
+					radio->channel.external_loss[0], radio->channel.external_loss[1]) : 0);
 		}
-		if (radio->chip == RTL_AX_8852C) rtl_ax_environment_false_alarms(&radio->io, env);
-		spin_lock_irqsave(&radio->command_lock, flags);
-		if (radio->dfs.enabled)
-			rtl_ax_dfs_dynamic(&radio->dfs, env->throughput,
-				env->nhm_idle_ratio, env->nhm_noise_ratio, env->false_alarms);
-		spin_unlock_irqrestore(&radio->command_lock, flags);
-		env->traffic_previous = traffic;
-		env->traffic_time_ms = now;
-		rtl_ax_environment_trigger(&radio->io, env,
-			radio->chip == RTL_AX_8852C ? rtl_ax_environment_loss(
-				radio->channel.external_loss[0], radio->channel.external_loss[1]) : 0);
+		if (radio->chip == RTL_AX_8852C)
+			rtl_ax_cfo_watchdog(radio);
 	}
-	if (radio->chip == RTL_AX_8852C)
-		rtl_ax_cfo_watchdog(radio);
-	if (radio->ap_started && !radio->mesh_started) rtl_ax_traffic_update(radio);
+	if (radio->ap_started && !radio->mesh_started)
+		rtl_ax_traffic_update(radio);
 	mutex_unlock(&radio->command_mutex);
-	wiphy_delayed_work_queue(wiphy, &radio->dm_work, 2 * HZ);
+	wiphy_delayed_work_queue(wiphy, &radio->dm_work, HZ / 10);
 }
 
 static void rtl_ax_ra_work(struct wiphy *wiphy, struct wiphy_work *work)
@@ -1981,6 +2256,8 @@ static void rtl_ax_ra_work(struct wiphy *wiphy, struct wiphy_work *work)
 		previous = radio->ra_rssi_level[i];
 		spin_unlock_irqrestore(&radio->command_lock, flags);
 		level = rtl_ax_ra_rssi_mask(mask_command, rssi, previous);
+		rtl_ax_ra_watchdog_giltf(mask_command, radio->chip == RTL_AX_8852C,
+			radio->channel.primary);
 		rtl_ax_ra_environment(mask_command, radio->environment.nhm_noise_ratio);
 		ret = rtl_ax_command_flags(radio, RTL_AX_H2C_LONG_DATA, 2, 1, 0,
 			mask_command, sizeof(mask_command), false, false);
@@ -2076,15 +2353,22 @@ static bool rtl_ax_can_aggregate_in_amsdu(struct ieee80211_hw *hw,
 	struct ieee80211_hdr *header = (void *)head->data;
 	struct ieee80211_vif *vif = IEEE80211_SKB_CB(head)->control.vif;
 	unsigned int segments = 2 + skb_shinfo(head)->nr_frags + skb_shinfo(skb)->nr_frags;
+	unsigned int subframes = 2;
 	struct ieee80211_sta *sta;
 	struct sk_buff *part;
 	unsigned int macid;
 	bool short_wd = false;
 
+	/* Each requested TX timestamp retains its own skb and timestamp ID. */
+	if (skb_shinfo(head)->tx_flags || skb_shinfo(skb)->tx_flags)
+		return false;
+	skb_walk_frags(head, part) {
+		if (++subframes > RTL_AX_AMSDU_MAX_SUBFRAMES)
+			return false;
+		segments += 1 + skb_shinfo(part)->nr_frags;
+	}
 	if (radio->chip != RTL_AX_8852C)
 		return true;
-	skb_walk_frags(head, part)
-		segments += 1 + skb_shinfo(part)->nr_frags;
 	if (segments < RTL_AX_TX_WP_ADDRESS_MAX)
 		return true;
 	if (!vif || vif->type != NL80211_IFTYPE_AP || !ieee80211_has_protected(header->frame_control) ||
@@ -2397,8 +2681,8 @@ static int rtl_ax_monitor_register(struct rtl_ax_ap *radio)
 	hw->queues = 4;
 	hw->max_rates = 1;
 	hw->max_report_rates = 1;
-	/* TX maps page fragments; keep software GSO from copying whole payloads. */
-	hw->netdev_features = NETIF_F_SG;
+	/* Keep TCP GSO/SG and defer L4 software checksums to the TX softirq CPU. */
+	hw->netdev_features = NETIF_F_SG | (radio->chip == RTL_AX_8852C ? NETIF_F_IP_CSUM : 0);
 	radio->requested_tx_dbm = 20;
 	memcpy(radio->power_country, "00", 3);
 	hw->wiphy->reg_notifier = rtl_ax_regulatory_notify;
@@ -2418,9 +2702,12 @@ static int rtl_ax_monitor_register(struct rtl_ax_ap *radio)
 	ieee80211_hw_set(hw, TX_AMSDU);
 	ieee80211_hw_set(hw, TX_FRAG_LIST);
 	hw->max_tx_fragments = radio->chip == RTL_AX_8852C ?
-		RTL_AX_TX_MAX_DMA_SEGMENTS : RTL_AX_TX_WP_ADDRESS_MAX - 1;
+		RTL_AX_TX_MAX_DMA_SEGMENTS + 1 : RTL_AX_TX_WP_ADDRESS_MAX - 1;
 	hw->max_tx_aggregation_subframes = 128;
 	hw->max_rx_aggregation_subframes = 256;
+	/* HE160 7-subframe A-MSDUs plus RPQ report batching need deeper TSQ. */
+	if (radio->chip == RTL_AX_8852C)
+		hw->tx_sk_pacing_shift = 5;
 	hw->wiphy->interface_modes = BIT(NL80211_IFTYPE_MONITOR) | BIT(NL80211_IFTYPE_AP) |
 		BIT(NL80211_IFTYPE_MESH_POINT) | BIT(NL80211_IFTYPE_STATION);
 	if (radio->chip == RTL_AX_8852C) {
@@ -2456,7 +2743,11 @@ static int rtl_ax_monitor_register(struct rtl_ax_ap *radio)
 		/* RMAC accepts 11966-byte MPDUs; native RXQ slots hold 12288 bytes. */
 		radio->band.vht_cap.cap = IEEE80211_VHT_CAP_RXLDPC |
 			IEEE80211_VHT_CAP_SUPP_CHAN_WIDTH_160MHZ |
-			IEEE80211_VHT_CAP_SHORT_GI_160 | IEEE80211_VHT_CAP_SHORT_GI_80 | IEEE80211_VHT_CAP_MAX_MPDU_LENGTH_11454 |
+			IEEE80211_VHT_CAP_SHORT_GI_160 | IEEE80211_VHT_CAP_SHORT_GI_80 |
+			IEEE80211_VHT_CAP_SU_BEAMFORMEE_CAPABLE |
+			(RTL_AX_BFEE_MAX_STS << IEEE80211_VHT_CAP_BEAMFORMEE_STS_SHIFT) |
+			IEEE80211_VHT_CAP_HTC_VHT |
+			IEEE80211_VHT_CAP_MAX_MPDU_LENGTH_11454 |
 			(IEEE80211_VHT_MAX_AMPDU_1024K << IEEE80211_VHT_CAP_MAX_A_MPDU_LENGTH_EXPONENT_SHIFT);
 		/* Two streams MCS0..9; all higher NSS are unsupported. */
 		radio->band.vht_cap.vht_mcs.rx_mcs_map = cpu_to_le16(0xfffa);
@@ -2476,6 +2767,11 @@ static int rtl_ax_monitor_register(struct rtl_ax_ap *radio)
 		IEEE80211_HE_PHY_CAP0_CHANNEL_WIDTH_SET_40MHZ_IN_2G;
 	radio->he_band.he_cap.he_cap_elem.phy_cap_info[1] = IEEE80211_HE_PHY_CAP1_LDPC_CODING_IN_PAYLOAD |
 		IEEE80211_HE_PHY_CAP1_HE_LTF_AND_GI_FOR_HE_PPDUS_0_8US;
+	if (band == NL80211_BAND_5GHZ)
+		radio->he_band.he_cap.he_cap_elem.phy_cap_info[4] = IEEE80211_HE_PHY_CAP4_SU_BEAMFORMEE |
+			(RTL_AX_BFEE_MAX_STS << 2) | (RTL_AX_BFEE_MAX_STS << 5);
+	radio->he_band.he_cap.he_cap_elem.phy_cap_info[5] = IEEE80211_HE_PHY_CAP5_NG16_SU_FEEDBACK;
+	radio->he_band.he_cap.he_cap_elem.phy_cap_info[6] = IEEE80211_HE_PHY_CAP6_CODEBOOK_SIZE_42_SU;
 	radio->he_band.he_cap.he_cap_elem.phy_cap_info[7] = IEEE80211_HE_PHY_CAP7_HE_SU_MU_PPDU_4XLTF_AND_08_US_GI;
 	/* Original AP protocol capability requires 16us receive processing. */
 	radio->he_band.he_cap.he_cap_elem.phy_cap_info[9] =

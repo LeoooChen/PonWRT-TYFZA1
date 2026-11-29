@@ -17,24 +17,11 @@ volume() {
 	return 1
 }
 
-image_fits_volume() {
-	local path="/sys/class/ubi/${1##*/}"
-	local size=$(wc -c < "$2")
-	local capacity=$(( $(cat "$path/reserved_ebs") * $(cat "$path/usable_eb_size") ))
-	local limit=${3:-$capacity}
-	[ "$capacity" -le "$limit" ] || capacity=$limit
-	[ "$size" -le "$capacity" ] || {
-		echo "$2 is $size bytes; $1 image limit is $capacity bytes" >&2
-		return 1
-	}
-}
-
 if [ "${1:-install}" = commit ]; then
-	slot=$(sed -n 's/.*tyfza1.slot=\([01]\).*/\1/p' /proc/cmdline)
-	case "$slot" in
-		0|1) ;;
-		*) echo "Commit requires the TYFZA1 UBI boot" >&2; exit 1 ;;
-	esac
+	slot=$(tyfza1_boot_slot) || {
+		echo "Commit requires a valid TYFZA1 boot slot" >&2
+		exit 1
+	}
 	printf 'sw_commit %s\nsw_tryactive 2\n' "$slot" > /tmp/tyfza1-boot.env
 	./fw_setenv -c ./fw_env.config -s /tmp/tyfza1-boot.env
 	./fw_printenv -c ./fw_env.config sw_commit sw_tryactive
@@ -59,7 +46,8 @@ esac
 slot=$((1 - active))
 kernel=$(volume "ubi_k$slot")
 rootfs=$(volume "ubi_r$slot")
-image_fits_volume "$kernel" kernel.itb 6291456
+kernel_size=$(wc -c < kernel.itb)
+tyfza1_kernel_fits "${kernel##*/}" "$kernel_size"
 tyfza1_plan_storage ubi0 "${rootfs##*/}" "$(wc -c < rootfs.squashfs)"
 # A previous installation may already have a smaller root volume. Growing it
 # here must not consume blocks belonging to an existing UBIFS data volume.

@@ -25,7 +25,7 @@
 #define RTL_AX_RX_ARM_BARRIER 180
 #define RTL_AX_PE_TX_BYTES 181
 #define RTL_AX_RX_HW_PRODUCER 182
-/* RX mailbox used only by PE1 to flush PE0 events to the shared timer. */
+/* RX mailbox used only by PE1 to flush PE0 events to the shared soft IRQ. */
 #define RTL_AX_RX_EVENT_CONTEXT 188
 #define RTL_AX_RX_CROSS_TID 192
 /* PE1 retains selected MPDUs locally until TXBD credit permits publication. */
@@ -33,9 +33,10 @@
 #define RTL_AX_TX_PUBLISH_READ 194
 #define RTL_AX_NI_PS_TIMEOUT 0x19800
 #define RTL_AX_NI_PS_SCAN 196
-/* PCIe retains eight consumed WDs per channel (factory txbd_multi_tag).
- * Keep 256 ring slots plus those eight pages, independent of RPQ WP IDs. */
-#define RTL_AX_TX_WD_PER_RING 264
+/* PCIe retains eight consumed WDs per channel (factory txbd_multi_tag). */
+#define RTL_AX_TX_ENTRIES 512
+#define RTL_AX_TX_MASK (RTL_AX_TX_ENTRIES - 1)
+#define RTL_AX_TX_WD_PER_RING (RTL_AX_TX_ENTRIES + 8)
 #define RTL_AX_TX_WD_PAGES (6 * RTL_AX_TX_WD_PER_RING)
 #define RTL_AX_TX_LAST_WD 203
 #define RTL_AX_TX_WD_NEXT 204
@@ -47,6 +48,11 @@
 #define RTL_AX_NI_TX_NOTIFY_TIME 0x1d000
 /* PE1 publishes the last sixteen rejected RPQ records, without payloads. */
 #define RTL_AX_RX_PEER_BYTES 0x1d800
+#define RTL_AX_RX_PHYSTS_TSF 0x1dc00
+#define RTL_AX_RX_PHYSTS_INTERVAL_US 8000
+#define RTL_AX_RX_PHYSTS_CLOCKS 3
+/* Three clocks per MACID: generic, valid RSSI and valid data CFO. */
+#define RTL_AX_RX_PHYSTS_QUALIFIED_TSF 0x1e200
 #define RTL_AX_RPQ_FAULT_TRACE 0x1e000
 #define RTL_AX_RPQ_FAULT_SLOTS 16
 #define RTL_AX_RPQ_FAULT_WORDS 8

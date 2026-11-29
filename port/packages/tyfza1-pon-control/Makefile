@@ -4,6 +4,10 @@ PKG_NAME:=tyfza1-pon-control
 PKG_VERSION:=0.8.4_beta
 PKG_RELEASE:=
 PKG_LICENSE:=GPL-2.0-or-later
+PKG_CONFIG_DEPENDS:=CONFIG_VERSION_NUMBER
+TYFZA1_FIRMWARE_VERSION:=$(call qstrip,$(CONFIG_VERSION_NUMBER))
+TYFZA1_WIRE_HEADER:=$(TOPDIR)/target/linux/rtl9617c/files-6.18/drivers/net/ethernet/realtek/rtl9617c-pon-wire.h
+PKG_FILE_DEPENDS:=$(TYFZA1_WIRE_HEADER)
 
 include $(INCLUDE_DIR)/package.mk
 
@@ -17,6 +21,7 @@ endef
 define Build/Prepare
 	mkdir -p $(PKG_BUILD_DIR)
 	$(CP) ./src/* $(PKG_BUILD_DIR)/
+	$(CP) $(TYFZA1_WIRE_HEADER) $(PKG_BUILD_DIR)/
 	mkdir -p $(PKG_BUILD_DIR)/omci/src
 	$(CP) ./omci/Cargo.toml ./omci/Cargo.lock ./omci/LICENSE ./omci/UPSTREAM $(PKG_BUILD_DIR)/omci/
 	$(CP) ./omci/src/* $(PKG_BUILD_DIR)/omci/src/
@@ -24,15 +29,17 @@ endef
 
 TYFZA1_CARGO?=$(shell command -v cargo)
 define Build/Compile
+	$(if $(TYFZA1_FIRMWARE_VERSION),,$(error CONFIG_VERSION_NUMBER is unset))
 	cd $(PKG_BUILD_DIR)/omci && RUSTC="$(dir $(TYFZA1_CARGO))rustc" \
 		RUSTFLAGS="-C target-cpu=cortex-a55" $(TYFZA1_CARGO) build --release --locked --target aarch64-unknown-linux-musl
 	$(TARGET_CC) $(TARGET_CPPFLAGS) $(TARGET_CFLAGS) -Wall -Wextra -Werror \
-		-DPON_FIRMWARE_VERSION='"$(PKG_VERSION)"' \
+		-DPON_FIRMWARE_VERSION='"$(TYFZA1_FIRMWARE_VERSION)"' \
 		$(PKG_BUILD_DIR)/pon-oamd.c $(PKG_BUILD_DIR)/pon-oam.c $(PKG_BUILD_DIR)/pon-backend.c \
 		$(TARGET_LDFLAGS) -luci -o $(PKG_BUILD_DIR)/pon-oamd
 	$(TARGET_CC) $(TARGET_CPPFLAGS) $(TARGET_CFLAGS) -Wall -Wextra -Werror \
 		$(PKG_BUILD_DIR)/pon-identity.c $(TARGET_LDFLAGS) -luci -o $(PKG_BUILD_DIR)/pon-identity
 	$(TARGET_CC) $(TARGET_CPPFLAGS) $(TARGET_CFLAGS) -Wall -Wextra -Werror \
+		-DPON_FIRMWARE_VERSION='"$(TYFZA1_FIRMWARE_VERSION)"' \
 		$(PKG_BUILD_DIR)/pon-omcid.c $(PKG_BUILD_DIR)/omci/target/aarch64-unknown-linux-musl/release/libtyfza1_omci.a \
 		$(TARGET_LDFLAGS) -luci -lgcc_s -lpthread -lm -ldl -o $(PKG_BUILD_DIR)/pon-omcid
 endef

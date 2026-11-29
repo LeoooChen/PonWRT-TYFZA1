@@ -46,6 +46,7 @@ static void pe_probe_core_free(struct pe_probe *pe)
 		dma_free_coherent(&pe->device->dev, PE_PROBE_BYTES, pe->memory, pe->dma);
 	if (pe->device) platform_device_unregister(pe->device);
 	if (pe->ram) iounmap(pe->ram);
+	if (pe->debug) iounmap(pe->debug);
 	if (pe->atu) iounmap(pe->atu);
 	if (pe->reset) iounmap(pe->reset);
 }
@@ -59,7 +60,8 @@ static int pe_probe_core_alloc(struct pe_probe *pe)
 	pe->reset_mask = BIT(18 + pe->core) | BIT(20 + pe->core);
 	pe->atu = ioremap(0x90300000 + pe->core * 0x100, 0x20);
 	pe->ram = ioremap(0x9030306c + pe->core * 8, 4);
-	if (!pe->reset || !pe->atu || !pe->ram) return -ENOMEM;
+	pe->debug = ioremap(0x90303050, 8);
+	if (!pe->reset || !pe->atu || !pe->ram || !pe->debug) return -ENOMEM;
 	pe->reset_saved = readl(pe->reset);
 	pe->ram_saved = readl(pe->ram);
 	for (i = 0; i < 8; i++) pe->staging[i] = readl(pe->atu + i * 4);
@@ -118,10 +120,48 @@ static int pe_probe_core_start(struct pe_probe *pe)
 static struct pe_probe *pe_engines[2];
 static unsigned int pe_engine_users[2];
 static DEFINE_MUTEX(pe_engine_lock);
+static DEFINE_SPINLOCK(pe_fault_lock);
+static u32 pe_fault_notify_address;
+
+/* Only the cold exception IRQ reads these records; data IRQs stay unchanged.
+ * Serialize pointer withdrawal against faults from the other shared core. */
+void pe_probe_report_faults(void)
+{
+ unsigned int core;
+ unsigned long flags;
+ spin_lock_irqsave(&pe_fault_lock, flags);
+ for (core = 0; core < 2; core++) {
+  struct pe_probe *pe = READ_ONCE(pe_engines[core]);
+  u8 *control;
+  if (!pe || !pe->configured || pe->fault_reported) continue;
+  control = pe->memory + PE_PROBE_MAILBOX;
+  if (!get_unaligned_le32(control + 36)) continue;
+  dma_rmb();
+  pe->fault_reported = true;
+  pr_err("TYFZA1 PE%u exception Cause=%08x EPC=%08x BadVAddr=%08x Status=%08x AXI_ctrl=%08x AXI_debug=%08x; DMA allocations retained\n",
+   core, get_unaligned_le32(control + 20), get_unaligned_le32(control + 24),
+   get_unaligned_le32(control + 28), get_unaligned_le32(control + 32),
+   readl(pe->debug), readl(pe->debug + 4));
+ }
+ spin_unlock_irqrestore(&pe_fault_lock, flags);
+}
+
+void pe_probe_fault_notify(u32 address)
+{
+ unsigned int core;
+ mutex_lock(&pe_engine_lock);
+ pe_fault_notify_address = address;
+ for (core = 0; core < 2; core++)
+  if (pe_engines[core])
+   put_unaligned_le32(address, pe_engines[core]->memory + PE_PROBE_MAILBOX + 40);
+ dma_wmb();
+ mutex_unlock(&pe_engine_lock);
+}
 
 int pe_probe_alloc(struct pe_probe *pe, unsigned int slot, unsigned int core)
 {
  int ret;
+ unsigned long flags;
  struct pe_probe *pe_engine;
  pe->core = core;
  mutex_lock(&pe_engine_lock);
@@ -145,7 +185,9 @@ int pe_probe_alloc(struct pe_probe *pe, unsigned int slot, unsigned int core)
  pe_engine_users[core]++;
  ret = 0;
 unlock:
+ spin_lock_irqsave(&pe_fault_lock, flags);
  pe_engines[core] = pe_engine;
+ spin_unlock_irqrestore(&pe_fault_lock, flags);
  mutex_unlock(&pe_engine_lock);
  return ret;
 }
@@ -159,6 +201,7 @@ int pe_probe_start(struct pe_probe *pe, const u32 *program, unsigned int bytes)
  mutex_lock(&pe_engine_lock);
  if (!pe_engine->configured) {
   memcpy(pe_engine->memory, program, bytes);
+  put_unaligned_le32(pe_fault_notify_address, pe_engine->memory + PE_PROBE_MAILBOX + 40);
   address = (u32)(pe_engine->dma + PE_PROBE_MAILBOX) | 0xa0000000U;
   put_unaligned_le32(program[0] | address >> 16, pe_engine->memory);
   put_unaligned_le32(program[1] | (address & 0xffff), pe_engine->memory + 4);
@@ -168,8 +211,12 @@ int pe_probe_start(struct pe_probe *pe, const u32 *program, unsigned int bytes)
   dma_wmb();
   ret = pe_probe_core_start(pe_engine);
   if (ret) goto unlock;
-  ret = read_poll_timeout(get_unaligned_le32, status, status == 0x50455744,
+  ret = read_poll_timeout(get_unaligned_le32, status,
+   status == 0x50455744 || get_unaligned_le32(pe_engine->memory + PE_PROBE_MAILBOX + 36),
    10, 100000, false, pe_engine->memory + PE_PROBE_MAILBOX);
+  if (get_unaligned_le32(pe_engine->memory + PE_PROBE_MAILBOX + 36)) {
+   pe_probe_report_faults(); ret = -EIO;
+  }
   if (ret) goto unlock;
  }
  control = pe_engine->memory + PE_PROBE_MAILBOX;
@@ -200,8 +247,10 @@ int pe_probe_stop(struct pe_probe *pe)
  dma_wmb();
  put_unaligned_le32(generation, control + (142 + pe->slot) * 4);
  /* The shared executor acknowledges a slot withdrawal after its last access. */
- ret = read_poll_timeout(get_unaligned_le32, status, status == generation,
+ ret = read_poll_timeout(get_unaligned_le32, status,
+  status == generation || get_unaligned_le32(control + 36),
   10, 100000, false, control + (144 + pe->slot) * 4);
+ if (get_unaligned_le32(control + 36)) ret = -EIO;
  if (!ret) pe->attached = false;
  mutex_unlock(&pe_engine_lock);
  return ret;
@@ -210,13 +259,17 @@ int pe_probe_stop(struct pe_probe *pe)
 void pe_probe_free(struct pe_probe *pe)
 {
  struct pe_probe *pe_engine = pe_engines[pe->core];
+ unsigned long flags;
  if (!pe->memory) return;
  if (pe_probe_stop(pe)) return;
  mutex_lock(&pe_engine_lock);
  dma_free_coherent(&pe->device->dev, pe->core == 1 ? SZ_512K : PE_PROBE_BYTES, pe->memory, pe->dma);
  if (!--pe_engine_users[pe->core]) {
+  spin_lock_irqsave(&pe_fault_lock, flags);
+  pe_engines[pe->core] = NULL;
+  spin_unlock_irqrestore(&pe_fault_lock, flags);
   pe_probe_core_free(pe_engine);
-  kfree(pe_engine); pe_engines[pe->core] = NULL;
+  kfree(pe_engine);
  }
  mutex_unlock(&pe_engine_lock);
 }

@@ -14,6 +14,9 @@ clang-18 --target=mipsel-none-elf -march=mips32 -msoft-float -mno-abicalls -fno-
     -c "$P/port/pe/rtl9617c-radio-wd-entry.S" -o "$OUT/pe-entry.o"
 "$LINKER" -m elf32ltsmip -T "$P/port/pe/rtl9617c-radio-wd.ld" \
     "$OUT/pe-entry.o" "$OUT/pe-wd.o" -o "$OUT/pe-wd.elf"
+# Taroko is not a complete MIPS32 implementation (CLZ has stalled this board).
+# Keep compiler-generated SPECIAL2/SPECIAL3 out until individually validated.
+python3 "$P/scripts/check_pe_isa.py" "$OUT/pe-wd.elf"
 llvm-objcopy-18 -O binary "$OUT/pe-wd.elf" "$OUT/pe-tx.bin"
 python3 - "$OUT" <<'PY'
 from pathlib import Path

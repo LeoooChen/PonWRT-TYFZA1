@@ -33,8 +33,10 @@ static inline void rtl_ax_port0_field(const struct rtl_ax_io *io,
 
 static inline void rtl_ax_port0_color(const struct rtl_ax_io *io, unsigned int color)
 {
-	/* Original set_role_bss_clr@22ec08: SCC band0/port0 uses bits5:0. */
+	/* Original set_role_bss_clr@22ec08 + halbb_set_bss_color@2e7280. */
 	rtl_ax_port0_field(io, 0xc6a0, 0x3f, color);
+	rtl_ax_update32(io, 0x143ac, 0x1fc00000,
+			color ? RTL_AX_BIT(28) | ((color & 0x3f) << 22) : 0);
 }
 
 /* Original mac_get_tsf@240928: port0 low/high at C438/C43C. */

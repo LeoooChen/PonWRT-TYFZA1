@@ -6,28 +6,34 @@ RAMFS_COPY_DATA='/etc/fw_env.config /usr/share/tyfza1/overlay-seed.ubifs.gz'
 CI_UBIPART=ubi_device
 . /lib/upgrade/tyfza1-storage.sh
 
-tyfza1_volume_fits() {
-	local volume=$(nand_find_volume "$1" "$2")
-	local path="/sys/class/ubi/$volume"
-	local capacity=$(( $(cat "$path/reserved_ebs") * $(cat "$path/usable_eb_size") ))
-	local limit=${4:-$capacity}
-	[ "$capacity" -le "$limit" ] || capacity=$limit
-	[ "$3" -le "$capacity" ] || {
-		echo "$2 image is $3 bytes; volume image limit is $capacity bytes" >&2
+tyfza1_check_sizes() {
+	local slot
+	slot=$(tyfza1_boot_slot) || {
+		echo "UBI sysupgrade requires a valid TYFZA1 boot slot" >&2
 		return 1
 	}
+	local ubidev=$(nand_find_ubi "$CI_UBIPART")
+	local rootvol kernelvol
+	rootvol=$(nand_find_volume "$ubidev" "ubi_r$slot") || return 1
+	kernelvol=$(nand_find_volume "$ubidev" "ubi_k$slot") || return 1
+	tyfza1_plan_storage "$ubidev" "$rootvol" "$1" &&
+		tyfza1_kernel_fits "$kernelvol" "$2"
 }
 
-tyfza1_check_sizes() {
-	local slot=$(sed -n 's/.*tyfza1.slot=\([01]\).*/\1/p' /proc/cmdline)
-	local ubidev=$(nand_find_ubi "$CI_UBIPART")
-	case "$slot" in
-		0|1) ;;
-		*) echo "UBI sysupgrade requires a persistent TYFZA1 boot" >&2; return 1 ;;
-	esac
-	local rootvol=$(nand_find_volume "$ubidev" "ubi_r$slot")
-	tyfza1_plan_storage "$ubidev" "$rootvol" "$1" &&
-		tyfza1_volume_fits "$ubidev" "ubi_k$slot" "$2" 6291456
+tyfza1_member_size() (
+	set -o pipefail
+	tar xOf "$1" "$2" | wc -c
+)
+
+tyfza1_archive_sizes() {
+	local members board_dir
+	members=$(tar tf "$1") || return 1
+	board_dir=$(printf '%s\n' "$members" | awk '
+		/^sysupgrade-[^\/]+\/$/ { dir = $0; count++ }
+		END { if (count != 1) exit 1; print dir }') || return 1
+	TYFZA1_ROOT_SIZE=$(tyfza1_member_size "$1" "${board_dir}root") || return 1
+	TYFZA1_KERNEL_SIZE=$(tyfza1_member_size "$1" "${board_dir}kernel") || return 1
+	[ "$TYFZA1_ROOT_SIZE" -gt 0 ] && [ "$TYFZA1_KERNEL_SIZE" -gt 0 ]
 }
 
 # A migrated unit has no ubi_Config. Older images cannot import its calibration.
@@ -54,11 +60,8 @@ platform_check_image() {
 	tyfza1_check_storage_format "$1" || return 1
 	# Both FIT configurations share one sysupgrade archive directory.
 	nand_do_platform_check tianyi,tyfza1 "$1" || return 1
-	local board_dir=$(tar tf "$1" | grep -m 1 '^sysupgrade-.*/$')
-	board_dir=${board_dir%/}
-	local root_size=$(tar xOf "$1" "$board_dir/root" | wc -c)
-	local kernel_size=$(tar xOf "$1" "$board_dir/kernel" | wc -c)
-	tyfza1_check_sizes "$root_size" "$kernel_size"
+	tyfza1_archive_sizes "$1" || return 1
+	tyfza1_check_sizes "$TYFZA1_ROOT_SIZE" "$TYFZA1_KERNEL_SIZE"
 }
 
 # Keep the OEM kernel/root volume IDs required by the signed FIT boot script.
@@ -84,11 +87,10 @@ nand_upgrade_prepare_ubi() {
 platform_do_upgrade() {
 	# Recheck here as sysupgrade -F can bypass platform_check_image.
 	tyfza1_check_storage_format "$1" || return 1
-	local slot=$(sed -n 's/.*tyfza1.slot=\([01]\).*/\1/p' /proc/cmdline)
-	case "$slot" in
-		0|1) ;;
-		*) echo "UBI sysupgrade requires a persistent TYFZA1 boot" >&2; return 1 ;;
-	esac
+	tyfza1_archive_sizes "$1" || return 1
+	tyfza1_check_sizes "$TYFZA1_ROOT_SIZE" "$TYFZA1_KERNEL_SIZE" || return 1
+	local slot
+	slot=$(tyfza1_boot_slot) || return 1
 	CI_KERNPART="ubi_k$slot"
 	CI_ROOTPART="ubi_r$slot"
 	nand_do_upgrade "$1"

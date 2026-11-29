@@ -10,6 +10,11 @@ PKG_LICENSE:=GPL-2.0-or-later
 # CSSTidy 1.3 predates CSS variables and responsive grid expressions.
 CONFIG_LUCI_CSSTIDY:=
 
+define Build/Prepare/luci-app-tyfza1-pon
+	hash=$$$$(sha256sum "$(PKG_BUILD_DIR)/htdocs/luci-static/resources/tyfza1/status.css" | cut -c1-12); \
+	sed -i "s/__TYFZA1_CSS_REVISION__/$$$$hash/" "$(PKG_BUILD_DIR)/htdocs/luci-static/resources/tyfza1/status.js"
+endef
+
 include $(TOPDIR)/feeds/luci/luci.mk
 
 # call BuildPackage - OpenWrt buildroot signature

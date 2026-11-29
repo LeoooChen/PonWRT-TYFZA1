@@ -82,8 +82,14 @@ function formatGemVlan(vlan) {
 }
 
 function services(data, multicastOnly) {
-	var available = paths(data).filter(function(path) { return !multicastOnly || path.multicast === '1'; });
-	return available.length ? E('div', { class: 'tyf-subgrid' }, available.map(function(path) {
+	var all = paths(data), total = Number((data.data_path || {}).paths);
+	var available = all.filter(function(path) { return !multicastOnly || path.multicast === '1'; });
+	var partial = total > all.length ? '仅显示前 ' + all.length + ' / ' + total + ' 条 OMCI 通道。' : '';
+	if (!available.length)
+		return note(partial ? partial + (multicastOnly ? '已显示的通道中无组播。' : '') : multicastOnly
+			? '尚未取得 OMCI 组播通道。不代表线路没有 IPTV；EPON 业务与本地 VLAN 请在原生接口管理中核对。'
+			: '尚无可展示的 OMCI GEM 业务通道。EPON 使用逻辑链路（LLID），不使用 GEM。');
+	var grid = E('div', { class: 'tyf-subgrid' }, available.map(function(path) {
 		var isMcast = path.multicast === '1';
 		var upstream = isMcast || (path.tcont === '0' && path.alloc === '65535')
 			? '仅下行' : status.value(path.alloc) + ' / ' + status.value(path.tcont);
@@ -95,9 +101,8 @@ function services(data, multicastOnly) {
 				['硬件队列', status.value(path.queue)],
 				['下行加密 / 上行 AES', path.upstream_aes == null ? '未提供' : path.upstream_aes === '1' ? '已启用' : '未启用']
 			]));
-	})) : note(multicastOnly
-		? '尚未取得 OMCI 组播通道。不代表线路没有 IPTV；EPON 业务与本地 VLAN 请在原生接口管理中核对。'
-		: '尚无可展示的 OMCI GEM 业务通道。EPON 使用逻辑链路（LLID），不使用 GEM。');
+	}));
+	return partial ? E('div', { class: 'tyf-stack' }, [grid, note(partial)]) : grid;
 }
 
 function authentication(data) {

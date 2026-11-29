@@ -31,13 +31,13 @@ static int dispatch(struct omci_agent *agent, struct backend *b, int *error)
 {
 	memset(reply, 0xa5, sizeof(reply));
 #ifdef OMCI_OLD_ORDER
-	int length = tyfza1_omci_dispatch(agent, frame, frame_length, reply, 0);
+	int length = tyfza1_omci_dispatch(agent, frame, frame_length, reply, sizeof(reply), 0);
 	uint8_t paths[65536];
-	int bytes = tyfza1_omci_paths(agent, paths);
+	int bytes = tyfza1_omci_paths(agent, paths, sizeof(paths));
 	if (bytes > 0) *error = apply(b, paths, bytes);
 	return length;
 #else
-	return tyfza1_omci_dispatch_apply(agent, frame, frame_length, reply, error, apply, b);
+	return tyfza1_omci_dispatch_apply(agent, frame, frame_length, reply, sizeof(reply), error, apply, b);
 #endif
 }
 static unsigned int request(struct omci_agent *agent, struct backend *b,
@@ -74,17 +74,27 @@ int main(void)
 		memcpy(bridge, body, sizeof(bridge));
 		b.fail = -EIO;
 		assert(request(a, &b, 4, 47, 0x300, body, 14) == 1);
-		assert(tyfza1_omci_paths(a, paths) == 12 && b.count == 0);
+		assert(tyfza1_omci_paths(a, paths, sizeof(paths)) == 12 && b.count == 0);
 		/* Identical retransmission executes again after failure, then caches the ACK. */
 		b.fail = 0; int error = 0;
+		unsigned int calls_before_short = b.calls;
+		memset(reply, 0xa5, sizeof(reply));
+		assert(tyfza1_omci_dispatch_apply(a, frame, frame_length, reply,
+			extended ? 12 : 43, &error, apply, &b) == -ENOSPC);
+		assert(!error && b.calls == calls_before_short);
+		for (size_t index = 0; index < sizeof(reply); index++) assert(reply[index] == 0xa5);
+		assert(tyfza1_omci_paths(a, paths, 12) == 12 && b.count == 0);
 		int bytes = dispatch(a, &b, &error);
 		assert(bytes > 0 && !reply[b.result_offset] && !error && b.count == 1);
 		memcpy(first, reply, bytes); unsigned int calls = b.calls;
 		assert(dispatch(a, &b, &error) == bytes && !memcmp(first, reply, bytes) && b.calls == calls);
-		assert(tyfza1_omci_paths(a, paths) == 62 && le16(paths + 14) == 4000);
+		memset(paths, 0xa5, sizeof(paths));
+		assert(tyfza1_omci_paths(a, paths, 61) == -ENOSPC);
+		for (size_t index = 0; index < sizeof(paths); index++) assert(paths[index] == 0xa5);
+		assert(tyfza1_omci_paths(a, paths, 62) == 62 && le16(paths + 14) == 4000);
 		b.fail = -ETIMEDOUT;
 		assert(request(a, &b, 6, 47, 0x300, body, 0) == 1);
-		assert(tyfza1_omci_paths(a, paths) == 62 && b.count == 1);
+		assert(tyfza1_omci_paths(a, paths, sizeof(paths)) == 62 && b.count == 1);
 		b.fail = 0; error = 0;
 		assert(dispatch(a, &b, &error) > 0 && !reply[b.result_offset] && !error && b.count == 0);
 		assert(!request(a, &b, 4, 47, 0x300, bridge, sizeof(bridge)) && b.count == 1);

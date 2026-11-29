@@ -357,17 +357,22 @@ int main(void) {
 
 epon_model = r'''
 #include <pthread.h>
-#include "rtl9617c-pon-mode.h"
+#include "rtl9617c-epon-crypto.h"
 struct mutex {pthread_mutex_t native;bool held;};
 struct net_device {bool down;};
 struct rtl9617c_pon {
 	struct mutex lock,control_lock;enum rtl_pon_mode mode;
     bool serdes_configured,mac_prepared,pdc_configured,puc_configured,traffic_enabled,fe_enabled;
-    int mac_error;struct {struct net_device *netdev;} oam_endpoint;
+    unsigned long long epon_mib_total[42],epon_mib_generation;
+    int mac_error,pdc_error,epon_crypto_error,epon_tx_error;
+    unsigned int epon_crypto_llids,epon_tx_action;
+    struct {struct net_device *netdev;} oam_endpoint;
     void *mac,*epon_control,*control,*serdes_init,*dev,*tx_disable;
 };
 static struct rtl9617c_pon *current;
-static void gpiod_set_value_cansleep(void *gpio, int value) {(void)gpio;(void)value;}
+static int tx_gpio;
+static void gpiod_set_value_cansleep(void *gpio, int value) {(void)gpio;tx_gpio=value;}
+static int gpiod_get_value_cansleep(void *gpio) {(void)gpio;return tx_gpio;}
 static int switch_to=-1;
 static unsigned int io_writes;
 static void *switch_protocol(void *arg) {
@@ -391,7 +396,9 @@ static void mutex_unlock(struct mutex *lock) {assert(lock->held);lock->held=fals
 typedef uint32_t u32;
 static void assert_epon(void) {assert(current->lock.held && rtl_pon_mode_is_epon(current->mode));}
 static u32 readl(const void *address) {assert_epon();u32 value;memcpy(&value,address,4);return value;}
-static void writel(u32 value,void *address) {assert_epon();memcpy(address,&value,4);io_writes++;}
+static void writel(u32 value,void *address) {assert_epon();
+    if(address==current->mac+0x14dc || address==current->mac+0x161c)value&=~BIT(31);
+    memcpy(address,&value,4);io_writes++;}
 static void rtl_pon_update(void *reg,u32 mask,u32 value) {writel((readl(reg)&~mask)|(value&mask),reg);}
 #define readl_poll_timeout(addr,status,condition,delay,timeout) ({(status)=readl(addr);(condition)?0:-ETIMEDOUT;})
 #define msleep(ms) ((void)0)
@@ -448,6 +455,8 @@ with tempfile.TemporaryDirectory(prefix='native-rx-tests-', dir=root / 'artifact
             names = ('rtl_epon_csr_reset', 'rtl_epon_fec_configure', 'rtl_pon_epon_prepare', 'rtl_pon_epon_traffic')
             if 'int rtl_pon_epon_prepare_locked' in epon:
                 functions = ''.join(function(epon, name + '_locked' if name.startswith('rtl_pon_') else name) for name in names)
+                helpers = ('rtl_crypto_read', 'rtl_crypto_write', 'rtl_crypto_indirect', 'rtl_pon_epon_crypto_forget', 'rtl_epon_tx_apply')
+                functions = ''.join(function(epon, name) for name in helpers if name + '(' in epon) + functions
                 functions += function(controller, 'rtl_pon_epon_prepare') + function(controller, 'rtl_pon_epon_traffic')
             else:
                 functions = ''.join(function(epon, name) for name in names)

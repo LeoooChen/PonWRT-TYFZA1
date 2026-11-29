@@ -8,7 +8,7 @@
 /* Transient return value only; never stored as payload ownership. */
 #define RX_NI_BUSY BIT(29)
 
-static void __attribute__((section(".entry"), noinline)) rx_idle_put(volatile u32 *mailbox, u8 *memory, u32 id,
+static void __attribute__((section(".entry_tail"), noinline)) rx_idle_put(volatile u32 *mailbox, u8 *memory, u32 id,
 	const u32 *addresses)
 {
 	u32 count = mailbox[RTL_AX_RX_IDLE_COUNT];
@@ -133,7 +133,7 @@ static u32 __attribute__((section(".rxq"), noinline, minsize)) rx_frame(
 	return header;
 }
 
-static u32 __attribute__((section(".entry"), noinline)) rx_protocol(const u8 *llc)
+static u32 __attribute__((section(".entry_tail"), noinline)) rx_protocol(const u8 *llc)
 {
 	if (((const struct packed_word *)llc)->value != 0x0003aaaa) return 0;
 	u32 type = ((const struct packed_word *)(llc + 4))->value;
@@ -170,7 +170,7 @@ static inline u32 __attribute__((always_inline)) rx_cpu_epp_peak(volatile u32 *n
 		if (!(active & BIT(cos))) continue;
 		u32 wr = ni[0x7000 / 4 + cos];
 		u32 rd = ni[0x7100 / 4 + cos];
-		u32 used = ((wr - rd) & 1023) / 8;
+		u32 used = ((wr - rd) & RTL_QM_EPP_RING_MASK) / RTL_QM_COMMAND_BYTES;
 		if (used > peak) peak = used;
 	}
 	return peak;
@@ -188,7 +188,7 @@ static u32 __attribute__((section(".rxq"), noinline)) rx_epp_retry(
 	mailbox[91] = read;
 	/* Sample EPP after VP completion. The batch snapshot can count
 	 * consumed descriptors both in flight and in the published EPPs. */
-	return rx_cpu_epp_peak(ni) + ((write - read) & RTL_AX_NI_TX_MASK) + frames <= 96;
+	return rx_cpu_epp_peak(ni) + ((write - read) & RTL_AX_NI_TX_MASK) + frames <= RTL_QM_EPP_GATE;
 }
 
 /* PE0 keeps the latest PN/SN for one TID locally until it publishes the
@@ -314,8 +314,7 @@ static u32 __attribute__((section(".rxq"), noinline)) rx_uplink(
 		*reorder = ((macid * 16 + tid) << 12) | expected;
 		return 0;
 	}
-	/* Leave 32 EPP entries for fabric and other ingress. */
-	if (rx_cpu_epp_peak(ni) + ((write - read) & RTL_AX_NI_TX_MASK) + frames > 96 &&
+	if (rx_cpu_epp_peak(ni) + ((write - read) & RTL_AX_NI_TX_MASK) + frames > RTL_QM_EPP_GATE &&
 	    !rx_epp_retry(mailbox, ni, write, frames)) {
 		mailbox[111]++;
 		return RX_NI_BUSY;
@@ -439,7 +438,7 @@ static inline u32 __attribute__((always_inline)) rx_reorder(
 	return ((write + 1) & 255) != mailbox[RTL_AX_RX_WORK_READ] &&
 		(write != mailbox[RTL_AX_RX_WORK_WRITE] ||
 		 mailbox[81] != mailbox[RTL_AX_RX_HW_PRODUCER] ||
-		 (u32)(bar[0xc438 / 4] - search[2]) < 1000);
+		 (u32)(bar[0xc438 / 4] - search[2]) < 4000);
 }
 
 static void __attribute__((noinline)) rx_status_poll(volatile u32 *mailbox)
@@ -559,7 +558,33 @@ static u32 __attribute__((section(".rxq"), noinline, minsize)) pe_rx_work(
 	u32 buffer_dma = addresses[id];
 	u8 *buffer = uncached(buffer_dma);
 	u32 wd = *(u32 *)(buffer + 4), type = (wd >> 24) & 15;
-	u32 reorder = 0, owner = (item & RTL_AX_RX_WORK_OLD) && type == 8 ?
+	u32 physts_skip = 0;
+	if (type == 1 && !software_only && mailbox[88] && mailbox[93]) {
+		physts_skip = 1;
+		if ((wd & BIT(23)) && ((mailbox[94] - mailbox[95]) & 255) < 192) {
+			u32 bytes = wd & 0x3fff;
+			u32 offset = 4 + (wd & BIT(31) ? 32 : 16) +
+				((wd >> 14) & 3) * 2 + ((wd >> 28) & 7) * 16;
+			if (bytes >= 12 && offset + bytes <= (*(u32 *)buffer & 0x3fff)) {
+				u32 macid = (buffer[offset] & 15) && (buffer[offset + 8] & 1) &&
+					buffer[offset + 9] < 128 ? buffer[offset + 9] : 0;
+				u32 now = *(volatile u32 *)(mailbox[2] + 0xc438) | 1;
+				u32 phy_offset = 0, user = 0;
+				int ra = rtl_ax_ppdu_ra_layout(buffer + offset, bytes,
+					*(u32 *)(buffer + 8) & 15,
+					!!(*(u32 *)(buffer + 16) & BIT(0)), &phy_offset, &user) > 0;
+				int cfo = ra && (buffer[offset + phy_offset + 8] & 31) == 1 &&
+					(user & BIT(1)) && !(user & BIT(4));
+				u32 *last = (void *)(memory + RTL_AX_RX_PHYSTS_QUALIFIED_TSF +
+					macid * RTL_AX_RX_PHYSTS_CLOCKS * sizeof(u32));
+
+				/* Occupancy <192 reserves room before any clock advances. */
+				if (rtl_ax_physts_admit(last, now, ra, cfo))
+					physts_skip = 0;
+			}
+		}
+	}
+	u32 reorder = 0, owner = ((item & RTL_AX_RX_WORK_OLD) && type == 8) || physts_skip ?
 		RX_ARM_DONE : software_only ? 0 : rx_uplink(mailbox, buffer, buffer_dma, &reorder, batch);
 	/* NI congestion retains the untouched head until the next completion
 	 * poll, rather than feeding the same congested path through ARM. */

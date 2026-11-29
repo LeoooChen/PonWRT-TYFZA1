@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 #ifndef RTL_AX_AP_RATE_H
 #define RTL_AX_AP_RATE_H
+#include "physts.h"
 
 struct rtl_ax_ra_sample {
 	u8 macid, rssi[3], paths;
@@ -64,26 +65,13 @@ static inline u8 rtl_ax_bb_rssi(const struct rtl_ax_ra_rssi *state)
 static inline int rtl_ax_ppdu_ra_signal(const u8 *data, unsigned int bytes,
 	u8 ppdu_type, bool to_self, struct rtl_ax_ra_sample *sample)
 {
-	u32 first, second, users, offset, user;
+	u32 offset, user;
 	const u8 *phy;
-	u8 average, a, b, type;
+	u8 average, a, b;
+	int ret = rtl_ax_ppdu_ra_layout(data, bytes, ppdu_type, to_self, &offset, &user);
 
-	if (!to_self || ppdu_type == 6 || ppdu_type == 9 || ppdu_type == 10) return 0;
-	if (bytes < 8) return -EINVAL;
-	first = get_unaligned_le32(data); second = get_unaligned_le32(data + 4);
-	users = first & 15;
-	if (users > 8) return -EINVAL;
-	offset = 8 + ((users + 1) & ~1U) * 4 + (first & BIT(29) ? 96 : 0) + ((second >> 16) & 255) * 8;
-	if (offset > bytes || bytes - offset < 8) return -EINVAL;
+	if (ret <= 0) return ret < 0 ? -EINVAL : 0;
 	phy = data + offset;
-	if (!(phy[0] & BIT(7)) || phy[1] * 8 != bytes - offset || phy[1] < 1) return -EINVAL;
-	type = phy[0] & 31;
-	/* halbb_physts_parsing@2c5744: types0..5 and8 clear to-self/user flags. */
-	if (!users || type <= 5 || type == 8) return 0;
-	user = get_unaligned_le32(data + 8);
-	if (!(user & BIT(0)) || !(user & (BIT(1) | BIT(4))) || ((user >> 8) & 255) >= 128) return 0;
-	if (phy[1] < 3 || (phy[8] & 31) > 1) return 0;
-	if ((phy[8] & 31) == 1 && phy[1] < 5) return 0;
 	sample->macid = (user >> 8) & 255;
 	sample->beacon = !!(user & BIT(4));
 	sample->cfo_valid = (phy[8] & 31) == 1 && (user & BIT(1)) && !sample->beacon;
@@ -181,6 +169,13 @@ static inline u8 rtl_ax_ra_rssi_mask(u8 command[16], u8 rssi, u8 previous)
 	command[3] = (command[3] & ~BIT(6)) | BIT(7);
 	put_unaligned_le64(filtered, command + 4);
 	return level;
+}
+
+static inline void rtl_ax_ra_watchdog_giltf(u8 command[16], bool rtl8852c, u8 primary)
+{
+	if (rtl8852c && primary <= 49 && (command[0] >> 6) == 3 &&
+	    (command[3] & BIT(3)))
+		command[13] = (command[13] & ~0x70) | 0x10;
 }
 
 /* Actual register/update/watchdog commands use background NHM ratio1..254.

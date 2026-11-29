@@ -20,20 +20,19 @@
 -			      struct flowi4 *fl4,
 -			      struct sk_buff_head *queue,
 -			      struct inet_cork *cork)
-+static struct sk_buff *ip_finish_datagram(struct sock *sk, struct flowi4 *fl4,
-+					  struct sk_buff *skb,
-+					  struct inet_cork *cork)
++static __always_inline struct sk_buff *
++ip_finish_datagram(struct sock *sk, struct flowi4 *fl4, struct sk_buff *skb,
++		   struct inet_cork *cork, bool linear_udp)
  {
 -	struct sk_buff *skb, *tmp_skb;
 -	struct sk_buff **tail_skb;
  	struct inet_sock *inet = inet_sk(sk);
  	struct net *net = sock_net(sk);
  	struct ip_options *opt = NULL;
-@@ -1411,25 +1405,6 @@
- 	struct iphdr *iph;
+@@ -1412,25 +1406,6 @@
  	u8 pmtudisc, ttl;
  	__be16 df = 0;
--
+ 
 -	skb = __skb_dequeue(queue);
 -	if (!skb)
 -		goto out;
@@ -52,17 +51,57 @@
 -		tmp_skb->destructor = NULL;
 -		tmp_skb->sk = NULL;
 -	}
- 
+-
  	/* Unless user demanded real pmtu discovery (IP_PMTUDISC_DO), we allow
  	 * to fragment the frame generated here. No matter, what transforms
-@@ -1501,8 +1476,41 @@
+ 	 * how transforms change size of the packet, it will come out.
+@@ -1447,7 +1422,7 @@
+ 	     ip_dont_fragment(sk, &rt->dst)))
+ 		df = htons(IP_DF);
+ 
+-	if (cork->flags & IPCORK_OPT)
++	if (!linear_udp && (cork->flags & IPCORK_OPT))
+ 		opt = cork->opt;
+ 
+ 	if (cork->ttl != 0)
+@@ -1463,7 +1438,7 @@
+ 	iph->tos = (cork->tos != -1) ? cork->tos : READ_ONCE(inet->tos);
+ 	iph->frag_off = df;
+ 	iph->ttl = ttl;
+-	iph->protocol = sk->sk_protocol;
++	iph->protocol = linear_udp ? IPPROTO_UDP : sk->sk_protocol;
+ 	ip_copy_addrs(iph, fl4);
+ 	ip_select_ident(net, skb, sk);
+ 
+@@ -1474,7 +1449,7 @@
+ 
+ 	skb->priority = cork->priority;
+ 	skb->mark = cork->mark;
+-	if (sk_is_tcp(sk))
++	if (!linear_udp && sk_is_tcp(sk))
+ 		skb_set_delivery_time(skb, cork->transmit_time, SKB_CLOCK_MONOTONIC);
+ 	else
+ 		skb_set_delivery_type_by_clockid(skb, cork->transmit_time, sk->sk_clockid);
+@@ -1485,7 +1460,7 @@
+ 	cork->dst = NULL;
+ 	skb_dst_set(skb, &rt->dst);
+ 
+-	if (iph->protocol == IPPROTO_ICMP) {
++	if (!linear_udp && iph->protocol == IPPROTO_ICMP) {
+ 		u8 icmp_type;
+ 
+ 		/* For such sockets, transhdrlen is zero when do ip_append_data(),
+@@ -1500,11 +1475,45 @@
+ 		icmp_out_count(net, icmp_type);
  	}
  
- 	ip_cork_release(cork);
+-	ip_cork_release(cork);
 -out:
++	if (!linear_udp)
++		ip_cork_release(cork);
  	return skb;
-+}
-+
+ }
+ 
 +/*
 + *	Combined all pending IP fragments on the socket as one IP datagram
 + *	and push them out.
@@ -94,11 +133,13 @@
 +		tmp_skb->sk = NULL;
 +	}
 +
-+	return ip_finish_datagram(sk, fl4, skb, cork);
- }
- 
++	return ip_finish_datagram(sk, fl4, skb, cork, false);
++}
++
  int ip_send_skb(struct net *net, struct sk_buff *skb)
-@@ -1552,6 +1560,58 @@
+ {
+ 	int err;
+@@ -1552,6 +1561,58 @@
  	__ip_flush_pending_frames(sk, &sk->sk_write_queue, &inet_sk(sk)->cork.base);
  }
  
@@ -146,7 +187,7 @@
 +	skb_shinfo(skb)->tx_flags = 0;
 +	skb_shinfo(skb)->tskey = 0;
 +	cork->length = length;
-+	return ip_finish_datagram(sk, fl4, skb, cork);
++	return ip_finish_datagram(sk, fl4, skb, cork, true);
 +
 +fail:
 +	IP_INC_STATS(sock_net(sk), IPSTATS_MIB_OUTDISCARDS);
@@ -157,7 +198,7 @@
  struct sk_buff *ip_make_skb(struct sock *sk,
  			    struct flowi4 *fl4,
  			    int getfrag(void *from, char *to, int offset,
-@@ -1561,12 +1621,11 @@
+@@ -1561,13 +1622,12 @@
  			    struct inet_cork *cork, unsigned int flags)
  {
  	struct sk_buff_head queue;
@@ -166,12 +207,13 @@
  
  	if (flags & MSG_PROBE)
  		return NULL;
--
--	__skb_queue_head_init(&queue);
  
+-	__skb_queue_head_init(&queue);
+-
  	cork->flags = 0;
  	cork->addr = 0;
-@@ -1575,6 +1634,17 @@
+ 	cork->opt = NULL;
+@@ -1575,6 +1635,17 @@
  	if (err)
  		return ERR_PTR(err);
  

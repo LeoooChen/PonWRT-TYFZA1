@@ -17,9 +17,14 @@
 #include <unistd.h>
 #include "pon-config.h"
 #include "pon-omci.h"
+#include "rtl9617c-pon-wire.h"
+
+#ifndef PON_FIRMWARE_VERSION
+#error PON_FIRMWARE_VERSION must identify the built firmware
+#endif
 
 #define PON_SYSFS "/sys/bus/platform/devices/4f5500000.pon/"
-#define PATH_BYTES (12 + 248 * 50 + 248 * 5 * (32 + 32 * 16) + 31 * 12)
+#define PATH_BYTES RTL_ITU_CONFIG_WIRE_MAX
 
 static int put_file(const char *path, const void *data, size_t length)
 {
@@ -38,13 +43,19 @@ static int put_file(const char *path, const void *data, size_t length)
 	return result;
 }
 
-static void identity_field(struct pon_config *config, const char *name, const char *default_value,
+static int identity_field(struct pon_config *config, const char *name, const char *default_value,
 	uint8_t *output, size_t width)
 {
 	const char *value = pon_config_option(config, name);
 
 	if (!value || !value[0]) value = default_value;
-	memcpy(output, value, strnlen(value, width));
+	size_t length = strlen(value);
+	if (length > width) {
+		fprintf(stderr, "OMCI identity: %s exceeds %zu bytes\n", name, width);
+		return -E2BIG;
+	}
+	memcpy(output, value, length);
+	return 0;
 }
 
 static int load_identity(struct omci_identity *identity)
@@ -71,12 +82,24 @@ static int load_identity(struct omci_identity *identity)
 	for (i = 0; i < 8; i++)
 		if (fscanf(serial, "%2hhx", &identity->serial[i]) != 1) { result = -EINVAL; break; }
 	fclose(serial);
-	identity_field(&config, "equipment_id", "TYFZA1", identity->equipment, sizeof(identity->equipment));
-	identity_field(&config, "hardware_version", "RTL9617C", identity->hardware, sizeof(identity->hardware));
-	identity_field(&config, "software_version", "0.8.2-beta", identity->software, sizeof(identity->software));
-	identity_field(&config, "loid", "", identity->loid, sizeof(identity->loid));
-	identity_field(&config, "loid_password", "", identity->password, sizeof(identity->password));
-	identity_field(&config, "operator_id", "CTC", identity->operator_id, sizeof(identity->operator_id));
+	if (result) goto out;
+	const struct {
+		const char *name, *default_value;
+		uint8_t *output;
+		size_t width;
+	} fields[] = {
+		{"equipment_id", "TYFZA1", identity->equipment, sizeof(identity->equipment)},
+		{"hardware_version", "RTL9617C", identity->hardware, sizeof(identity->hardware)},
+		{"software_version", PON_FIRMWARE_VERSION, identity->software, sizeof(identity->software)},
+		{"loid", "", identity->loid, sizeof(identity->loid)},
+		{"loid_password", "", identity->password, sizeof(identity->password)},
+		{"operator_id", "CTC", identity->operator_id, sizeof(identity->operator_id)},
+	};
+	for (i = 0; i < sizeof(fields) / sizeof(fields[0]); i++) {
+		result = identity_field(&config, fields[i].name, fields[i].default_value,
+			fields[i].output, fields[i].width);
+		if (result) goto out;
+	}
 	const char *psk = pon_config_option(&config, "omci_psk");
 	if (psk && psk[0]) {
 		if (strlen(psk) != 32) { result = -EINVAL; goto out; }
@@ -86,7 +109,8 @@ static int load_identity(struct omci_identity *identity)
 		identity->has_psk = 1;
 	}
 out:
-	uci_free_context(config.context);
+	if (config.context)
+		uci_free_context(config.context);
 	return result;
 }
 
@@ -157,6 +181,8 @@ static int apply_paths(void *context, const uint8_t *paths, size_t length)
 {
 	struct omci_business *business = context;
 	unsigned long long session;
+
+	if (length > sizeof(business->applied)) return -ENOSPC;
 	unsigned int ready = paths_configured(&session);
 	int result = 0;
 
@@ -209,7 +235,7 @@ int main(void)
 			tyfza1_omci_epoch(agent);
 			previous_session = session;
 		}
-		length = tyfza1_omci_paths(agent, paths);
+		length = tyfza1_omci_paths(agent, paths, sizeof(paths));
 		if (length < 0) {
 			/* A rejected graph must not leave its previous business mapping active. */
 			static const uint8_t empty[12] = {4, 0, 0, 0, 0, 0, 0, 0, 12};
@@ -232,9 +258,10 @@ int main(void)
 		struct timespec security_received, security_replied;
 		int backend_result = 0;
 		if (security_set) clock_gettime(CLOCK_MONOTONIC, &security_received);
-		if (tyfza1_omci_broadcast(agent, input, length, broadcast))
+		backend_result = tyfza1_omci_broadcast(agent, input, length, broadcast, sizeof(broadcast));
+		if (backend_result > 0)
 			backend_result = put_file(PON_SYSFS "omci_broadcast", broadcast, sizeof(broadcast));
-		length = tyfza1_omci_dispatch_apply(agent, input, length, output, &backend_result,
+		length = tyfza1_omci_dispatch_apply(agent, input, length, output, sizeof(output), &backend_result,
 			apply_paths, &business);
 		if (backend_result < 0) business.error = backend_result;
 		if (length < 0) { invalid++; continue; }
@@ -251,7 +278,7 @@ int main(void)
 		if (result < 0) { if (send_error == ENETDOWN) continue; break; }
 		transmitted++;
 		/* The response uses the current IK; a completed Class332 exchange installs the next MSK. */
-		if (tyfza1_omci_session_key(agent, key)) {
+		if (tyfza1_omci_session_key(agent, key, sizeof(key)) > 0) {
 			char text[33];
 			for (unsigned int i = 0; i < 16; i++) snprintf(text + i * 2, 3, "%02x", key[i]);
 			result = put_file(PON_SYSFS "omci_msk", text, 32);
@@ -261,7 +288,7 @@ int main(void)
 			tyfza1_omci_key_complete(agent, !result);
 			memset(key, 0, sizeof(key));
 		}
-		while ((length = tyfza1_omci_notification(agent, output)) > 0) {
+		while ((length = tyfza1_omci_notification(agent, output, sizeof(output))) > 0) {
 			if (send(fd, output, length, 0) < 0) break;
 			transmitted++;
 		}

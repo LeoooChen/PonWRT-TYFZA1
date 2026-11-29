@@ -7,6 +7,8 @@
  * the two software PN words free for the thirteenth DMA segment. */
 #define RTL_AX_TX_REQ_SHORT_WD (1U << 31)
 #define RTL_AX_TX_REQ_INLINE_SEGMENTS 12
+#define RTL_AX_TX_REQ_ENTRIES 256
+#define RTL_AX_TX_REQ_MASK (RTL_AX_TX_REQ_ENTRIES - 1)
 
 #define RTL_AX_TX_REQ_HEADER_WORDS 8
 #define RTL_AX_TX_REQ_WORDS (RTL_AX_TX_REQ_HEADER_WORDS + RTL_AX_TX_REQ_INLINE_SEGMENTS * 2)
@@ -25,7 +27,7 @@ static inline unsigned int rtl_ax_tx_req_dma_word(unsigned int segment)
 #define RTL_AX_NI_REQUESTS 2048
 #define RTL_AX_NI_DISCARD RTL_AX_NI_REQUESTS
 #define RTL_AX_NI_OWNER_SLOTS (RTL_AX_NI_REQUESTS + 1)
-#define RTL_AX_NI_ID_BASE 256
+#define RTL_AX_NI_ID_BASE 512
 #define RTL_AX_NI_ID_END (RTL_AX_NI_ID_BASE + RTL_AX_NI_REQUESTS)
 #define RTL_AX_NI_OWNERS 0x20000
 #define RTL_AX_NI_RATES 0x25000

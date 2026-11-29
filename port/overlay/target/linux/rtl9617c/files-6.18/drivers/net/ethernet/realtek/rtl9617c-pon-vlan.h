@@ -3,8 +3,7 @@
 #ifndef RTL9617C_PON_VLAN_H
 #define RTL9617C_PON_VLAN_H
 
-#define RTL_EVTO_ROWS 32
-#define RTL_EVTO_STAGES 5
+#include "rtl9617c-pon-wire.h"
 #define RTL_EVTO_TAGS (2 + 2 * RTL_EVTO_STAGES)
 #define RTL_EVTO_NONE 65535U
 #define RTL_EVTO_REF 65536U

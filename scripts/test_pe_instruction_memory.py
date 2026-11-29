@@ -29,6 +29,7 @@ for dma in (0x04000000, 0x07ae0000):
     for at in (0x1fc00000, 0x0fc00000):
         cpu.mem_write(at, bytes(code))
     cp0, cp3, fills = {12: 0x400000, 20: 0}, {}, []
+    data_invalidations = []
 
     def step(uc, at, size, unused):
         ins = struct.unpack('<I', uc.mem_read(at & 0x1fffffff, 4))[0]
@@ -39,6 +40,8 @@ for dma in (0x04000000, 0x07ae0000):
                 uc.reg_write(reg, cp0[rd])
             else:
                 value = uc.reg_read(reg)
+                if rd == 20 and value & 1 and not cp0[20] & 1:
+                    data_invalidations.append(at)
                 if rd == 20 and value & 16 and not cp0[20] & 16:
                     assert cp3[0] == 0x0fc00000 and cp3[1] == 0x0fc07fff
                     assert bytes(uc.mem_read(cp3[0], len(code))) == code
@@ -52,6 +55,7 @@ for dma in (0x04000000, 0x07ae0000):
     cpu.hook_add(UC_HOOK_CODE, step)
     cpu.emu_start(0xbfc00000, 0x8fc00400, count=200)
     assert cpu.reg_read(regs.UC_MIPS_REG_PC) == 0x8fc00400
+    assert len(data_invalidations) == 1
     assert len(fills) == 1 and cp0[20] & 0x440 == 0x440
     assert cp3[4] == dma + 0xe000 and cp3[5] == dma + 0xffff
     assert cp3[4] <= cpu.reg_read(regs.UC_MIPS_REG_SP) & 0x0fffffff <= cp3[5]

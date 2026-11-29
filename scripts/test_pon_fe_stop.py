@@ -25,7 +25,9 @@ model = r'''
 #include "rtl9617c-pon-mode.h"
 typedef uint32_t u32;
 #define BIT(n) (1U<<(n))
-struct rtl9617c_pon {int mode,lock,control_lock;bool fe_enabled,pdc_configured,puc_configured,traffic_enabled;void *ni_dev,*mac;unsigned char pdc_source[64];};
+struct rtl9617c_pon {int mode,lock,control_lock;bool fe_enabled,pdc_configured,puc_configured,traffic_enabled,pdc_to_fe;void *ni_dev,*mac;unsigned char pdc_source[64];};
+static int rtl_pdc_epon_refresh(struct rtl9617c_pon *p,bool force){assert(p->lock && force);return -EIO;}
+static void rtl_pon_oam_carrier(struct rtl9617c_pon *p){assert(p->lock);}
 static int failure,disables;
 static void mutex_lock(int *lock){assert(!*lock);*lock=1;}
 static void mutex_unlock(int *lock){assert(*lock);*lock=0;}

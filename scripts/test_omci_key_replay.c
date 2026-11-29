@@ -15,14 +15,14 @@ static int apply_paths(void *context, const uint8_t *paths, size_t length)
 }
 
 static int handle(struct omci_agent *agent, const uint8_t *frame, unsigned int length,
-	uint8_t *reply, int backend_result)
+	uint8_t *reply, size_t capacity, int backend_result)
 {
 	uint8_t row[18];
-	if (tyfza1_omci_broadcast(agent, frame, length, row)) {
+	if (tyfza1_omci_broadcast(agent, frame, length, row, sizeof(row)) > 0) {
 		assert(row[0] == 0 && row[1] == 0x40);
 		key_writes++;
 	}
-	return tyfza1_omci_dispatch_apply(agent, frame, length, reply, &backend_result,
+	return tyfza1_omci_dispatch_apply(agent, frame, length, reply, capacity, &backend_result,
 		apply_paths, NULL);
 }
 
@@ -39,20 +39,20 @@ int main(void)
 		frame[mask + 1] = 0x20; frame[mask + 3] = 0x40;
 		memset(frame + mask + 4, 0x55, 16);
 		key_writes = 0;
-		int bytes = handle(agent, frame, length, first, 0);
+		int bytes = handle(agent, frame, length, first, sizeof(first), 0);
 		assert(bytes > 0 && first[mask] == 0 && key_writes == 1);
-		assert(handle(agent, frame, length, reply, 0) == bytes);
+		assert(handle(agent, frame, length, reply, sizeof(reply), 0) == bytes);
 		assert(!memcmp(first, reply, bytes));
 		assert(key_writes == 1);
 		/* A new transaction, a failed backend, and a new session are distinct. */
 		frame[1] = 2;
-		assert(handle(agent, frame, length, reply, -5) > 0 && reply[mask] == 1);
+		assert(handle(agent, frame, length, reply, sizeof(reply), -5) > 0 && reply[mask] == 1);
 		assert(key_writes == 2);
-		assert(handle(agent, frame, length, reply, 0) > 0 && reply[mask] == 0);
+		assert(handle(agent, frame, length, reply, sizeof(reply), 0) > 0 && reply[mask] == 0);
 		assert(key_writes == 3);
-		assert(handle(agent, frame, length, reply, 0) > 0 && key_writes == 3);
+		assert(handle(agent, frame, length, reply, sizeof(reply), 0) > 0 && key_writes == 3);
 		tyfza1_omci_epoch(agent);
-		assert(handle(agent, frame, length, reply, 0) > 0 && key_writes == 4);
+		assert(handle(agent, frame, length, reply, sizeof(reply), 0) > 0 && key_writes == 4);
 		tyfza1_omci_free(agent);
 	}
 	puts("Baseline/extended key SET: retransmitted replies do not rewrite hardware; failed writes and new sessions remain executable");

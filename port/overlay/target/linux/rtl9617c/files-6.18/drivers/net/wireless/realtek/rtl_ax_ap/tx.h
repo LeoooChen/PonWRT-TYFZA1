@@ -23,6 +23,7 @@ int rtl_ax_tx_ni_peer(struct rtl_ax_tx *tx, struct net_device *netdev, unsigned 
 int rtl_ax_tx_ni_cleanup(struct rtl_ax_tx *tx);
 int rtl_ax_tx_free(struct rtl_ax_tx *tx, struct ieee80211_hw *hw);
 int rtl_ax_tx_pause(struct rtl_ax_tx *tx);
+bool rtl_ax_tx_running(const struct rtl_ax_tx *tx);
 void rtl_ax_tx_open(struct rtl_ax_tx *tx);
 void rtl_ax_tx_dfs_block(struct rtl_ax_tx *tx, bool blocked);
 bool rtl_ax_tx_key_pending(struct rtl_ax_tx *tx, unsigned int index);
@@ -31,6 +32,7 @@ bool rtl_ax_tx_station_pending(struct rtl_ax_tx *tx, unsigned int macid, unsigne
 int rtl_ax_tx_wait_station(struct rtl_ax_tx *tx, unsigned int macid, unsigned int tid);
 int rtl_ax_tx_submit(struct rtl_ax_tx *tx, struct ieee80211_hw *hw, struct sk_buff *skb, unsigned int rate, unsigned int gi, unsigned int bandwidth, unsigned int macid, unsigned int aggregate, unsigned int density, bool short_wd);
 bool rtl_ax_tx_take_credit_wake(struct rtl_ax_tx *tx);
+bool rtl_ax_tx_credit_wake_pending(const struct rtl_ax_tx *tx);
 bool rtl_ax_tx_short_wd_enabled(struct rtl_ax_tx *tx);
 int rtl_ax_tx_report(struct rtl_ax_tx *tx, struct ieee80211_hw *hw, const struct rtl_ax_rx_packet *packet);
 int rtl_ax_tx_status(struct rtl_ax_tx *tx, char *out, size_t capacity);

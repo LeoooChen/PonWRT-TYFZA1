@@ -1,0 +1,293 @@
+--- a/kernel/sched/syscalls.c
++++ b/kernel/sched/syscalls.c
+@@ -203,6 +203,7 @@
+ 
+ 	return 1;
+ }
++EXPORT_SYMBOL_GPL(idle_cpu);
+ 
+ /**
+  * available_idle_cpu - is a given CPU idle for enqueuing work.
+--- a/net/core/skbuff.c
++++ b/net/core/skbuff.c
+@@ -7349,6 +7349,7 @@
+ 	if (unlikely(kick))
+ 		kick_defer_list_purge(cpu);
+ }
++EXPORT_SYMBOL_GPL(skb_attempt_defer_free);
+ 
+ static void skb_splice_csum_page(struct sk_buff *skb, struct page *page,
+ 				 size_t offset, size_t len)
+--- a/net/ipv4/ip_output.c
++++ b/net/ipv4/ip_output.c
+@@ -1599,7 +1599,8 @@
+ 	if (!skb)
+ 		goto fail;
+ 
+-	if (features & (NETIF_F_HW_CSUM | NETIF_F_IP_CSUM))
++	if ((features & (NETIF_F_HW_CSUM | NETIF_F_IP_CSUM)) ||
++	    netif_is_bridge_master(dev))
+ 		skb->ip_summed = CHECKSUM_PARTIAL;
+ 	skb->csum = 0;
+ 	skb_reserve(skb, headroom);
+--- a/net/ipv4/udp.c
++++ b/net/ipv4/udp.c
+@@ -120,6 +120,8 @@
+ #if IS_ENABLED(CONFIG_IPV6)
+ #include <net/ipv6_stubs.h>
+ #endif
++#include <net/arp.h>
++#include <net/neighbour.h>
+ #include <net/rps.h>
+ 
+ struct udp_table udp_table __read_mostly;
+@@ -1276,6 +1278,141 @@
+ }
+ EXPORT_IPV6_MOD_GPL(udp_cmsg_send);
+ 
++#if defined(CONFIG_ARCH_RTL9617C) && IS_BUILTIN(CONFIG_BRIDGE)
++static int br_local_udp_fast_sendmsg(struct sock *sk, struct msghdr *msg,
++				     size_t len)
++{
++	struct inet_sock *inet = inet_sk(sk);
++	unsigned int ulen = len + sizeof(struct udphdr);
++	unsigned int framelen = sizeof(struct iphdr) + ulen;
++	unsigned int headroom, alloclen;
++	struct dst_entry *dst;
++	struct rtable *rt;
++	struct net_device *dev;
++	struct neighbour *neigh;
++	struct sk_buff *skb;
++	struct iphdr *iph;
++	struct udphdr *uh;
++	__be32 saddr, daddr;
++	u8 tos, ttl;
++	__be16 df = 0;
++	int id, err;
++
++	if (len > 0xFFFF - sizeof(struct iphdr) - sizeof(struct udphdr))
++		return -EAGAIN;
++	saddr = READ_ONCE(inet->inet_saddr);
++	daddr = READ_ONCE(inet->inet_daddr);
++	if (!saddr || !daddr || ipv4_is_multicast(daddr) || ipv4_is_lbcast(daddr))
++		return -EAGAIN;
++
++	id = atomic_inc_return(&inet->inet_id);
++	if (!(id & 1023))
++		return -EAGAIN;
++
++	rcu_read_lock();
++	dst = __sk_dst_check(sk, 0);
++	if (!dst || (IS_ENABLED(CONFIG_IPV6) && dst->ops->family != AF_INET)) {
++		rcu_read_unlock();
++		return -EAGAIN;
++	}
++	rt = dst_rtable(dst);
++	dev = dst->dev;
++	if (rt->rt_type != RTN_UNICAST || rt->rt_gw_family ||
++	    dst_xfrm(dst) || dst->lwtstate || dst->header_len ||
++	    dst->trailer_len || framelen > dst_mtu(dst) ||
++	    !netif_is_bridge_master(dev) || !(dev->flags & IFF_UP)) {
++		rcu_read_unlock();
++		return -EAGAIN;
++	}
++	neigh = __ipv4_neigh_lookup_noref(dev, (__force u32)daddr);
++	if (!neigh || !(READ_ONCE(neigh->nud_state) & NUD_CONNECTED) ||
++	    READ_ONCE(neigh->hh.hh_len) != ETH_HLEN) {
++		rcu_read_unlock();
++		return -EAGAIN;
++	}
++	headroom = LL_RESERVED_SPACE(dev);
++	ttl = READ_ONCE(inet->uc_ttl) < 0 ? ip4_dst_hoplimit(dst) : READ_ONCE(inet->uc_ttl);
++	if (READ_ONCE(inet->pmtudisc) == IP_PMTUDISC_DO ||
++	    READ_ONCE(inet->pmtudisc) == IP_PMTUDISC_PROBE ||
++	    ip_dont_fragment(sk, dst))
++		df = htons(IP_DF);
++	rcu_read_unlock();
++
++	alloclen = framelen + headroom + 15;
++	skb = sock_alloc_send_skb(sk, alloclen, msg->msg_flags & MSG_DONTWAIT, &err);
++	if (unlikely(!skb)) {
++		IP_INC_STATS(sock_net(sk), IPSTATS_MIB_OUTDISCARDS);
++		if (err == -ENOBUFS)
++			UDP_INC_STATS(sock_net(sk), UDP_MIB_SNDBUFERRORS, false);
++		return err;
++	}
++
++	skb_reserve(skb, headroom);
++	skb_put(skb, framelen);
++	skb_reset_network_header(skb);
++	skb_set_transport_header(skb, sizeof(struct iphdr));
++	if (len && unlikely(!copy_from_iter_full(skb_transport_header(skb) +
++						 sizeof(struct udphdr),
++						 len, &msg->msg_iter))) {
++		kfree_skb(skb);
++		return -EFAULT;
++	}
++
++	tos = READ_ONCE(inet->tos);
++	iph = ip_hdr(skb);
++	iph->version = 4;
++	iph->ihl = 5;
++	iph->tos = tos;
++	iph->tot_len = htons(framelen);
++	iph->id = htons(id);
++	iph->frag_off = df;
++	iph->ttl = ttl;
++	iph->protocol = IPPROTO_UDP;
++	iph->saddr = saddr;
++	iph->daddr = daddr;
++	ip_send_check(iph);
++
++	uh = udp_hdr(skb);
++	uh->source = inet->inet_sport;
++	uh->dest = inet->inet_dport;
++	uh->len = htons(ulen);
++	uh->check = 0;
++	skb->ip_summed = CHECKSUM_PARTIAL;
++	skb->csum_start = skb_transport_header(skb) - skb->head;
++	skb->csum_offset = offsetof(struct udphdr, check);
++	uh->check = ~csum_tcpudp_magic(saddr, daddr, ulen, IPPROTO_UDP, 0);
++
++	skb->protocol = htons(ETH_P_IP);
++	skb->priority = READ_ONCE(sk->sk_priority);
++	skb->mark = READ_ONCE(sk->sk_mark);
++
++	rcu_read_lock();
++	dst = __sk_dst_check(sk, 0);
++	if (unlikely(!dst || dst->dev != dev || !(dev->flags & IFF_UP))) {
++		rcu_read_unlock();
++		kfree_skb(skb);
++		return len;
++	}
++	neigh = __ipv4_neigh_lookup_noref(dev, (__force u32)daddr);
++	if (unlikely(!neigh || !(READ_ONCE(neigh->nud_state) & NUD_CONNECTED) ||
++		     READ_ONCE(neigh->hh.hh_len) != ETH_HLEN)) {
++		rcu_read_unlock();
++		kfree_skb(skb);
++		return len;
++	}
++	skb->dev = dev;
++	if (unlikely(!neigh_hh_push(&neigh->hh, skb))) {
++		rcu_read_unlock();
++		return len;
++	}
++	IP_UPD_PO_STATS(sock_net(sk), IPSTATS_MIB_OUT, framelen);
++	UDP_INC_STATS(sock_net(sk), UDP_MIB_OUTDATAGRAMS, false);
++	br_local_udp_neigh_xmit(skb);
++	rcu_read_unlock();
++	return len;
++}
++#endif
++
+ int udp_sendmsg(struct sock *sk, struct msghdr *msg, size_t len)
+ {
+ 	struct inet_sock *inet = inet_sk(sk);
+@@ -1308,6 +1445,23 @@
+ 	if (msg->msg_flags & MSG_OOB) /* Mirror BSD error message compatibility */
+ 		return -EOPNOTSUPP;
+ 
++#if defined(CONFIG_ARCH_RTL9617C) && IS_BUILTIN(CONFIG_BRIDGE)
++	if (!usin && !msg->msg_controllen &&
++	    !(msg->msg_flags & (MSG_MORE | MSG_CONFIRM | MSG_PROBE |
++				MSG_ZEROCOPY | MSG_SPLICE_PAGES)) &&
++	    sk->sk_state == TCP_ESTABLISHED && !READ_ONCE(up->pending) &&
++	    !udp_test_bit(CORK, sk) && !READ_ONCE(up->gso_size) &&
++	    !is_udplite && !sk->sk_no_check_tx && !inet_test_bit(RECVERR, sk) &&
++	    !rcu_access_pointer(inet->inet_opt) &&
++	    !cgroup_bpf_enabled(CGROUP_UDP4_SENDMSG) &&
++	    !(READ_ONCE(sk->sk_tsflags) & SOF_TIMESTAMPING_TX_RECORD_MASK)) {
++		int fast_ret = br_local_udp_fast_sendmsg(sk, msg, len);
++
++		if (fast_ret != -EAGAIN)
++			return fast_ret;
++	}
++#endif
++
+ 	getfrag = is_udplite ? udplite_getfrag : ip_generic_getfrag;
+ 
+ 	fl4 = &inet->cork.fl.u.ip4;
+--- a/net/bridge/br_device.c
++++ b/net/bridge/br_device.c
+@@ -121,8 +121,8 @@
+ }
+ 
+ #ifdef CONFIG_ARCH_RTL9617C
+-#define BR_LOCAL_UDP_BURST_NS (64 * NSEC_PER_USEC)
+-#define BR_LOCAL_UDP_BATCH_NS (360 * NSEC_PER_USEC)
++#define BR_LOCAL_UDP_BATCH_PKTS 56
++#define BR_LOCAL_UDP_BATCH_NS (600 * NSEC_PER_USEC)
+ 
+ static DEFINE_PER_CPU(struct sk_buff *, br_resuming_udp_xmit);
+ 
+@@ -148,7 +148,7 @@
+ 	spin_unlock(&br->local_udp_queue.lock);
+ 
+ 	while ((skb = __skb_dequeue(&batch))) {
+-		if (skb_mac_header_was_set(skb)) {
++		if (skb_mac_header_was_set(skb) || !rcu_access_pointer(nf_br_ops)) {
+ 			br_dev_xmit_now(skb, br->dev);
+ 		} else {
+ 			this_cpu_write(br_resuming_udp_xmit, skb);
+@@ -162,9 +162,8 @@
+ {
+ 	const struct sock *sk = skb->sk;
+ 	struct sk_buff_head *queue = &br->local_udp_queue;
+-	u64 now;
+ 	unsigned int cpu;
+-	bool wake, burst;
++	bool wake;
+ 
+ 	if (!sk || !sk_fullsock(sk) || sk->sk_protocol != IPPROTO_UDP ||
+ 	    (skb->protocol != htons(ETH_P_IP) && skb->protocol != htons(ETH_P_IPV6)) ||
+@@ -172,27 +171,33 @@
+ 	    netpoll_tx_running(br->dev))
+ 		return false;
+ 
+-	cpu = smp_processor_id() == 1 ? 3 : 1;
++	if (smp_processor_id() != 2 && cpu_online(2))
++		cpu = 2;
++	else
++		cpu = smp_processor_id() != 3 && cpu_online(3) ? 3 : 1;
+ 	if (!cpu_online(cpu))
+ 		return false;
+ 
++	if (!rcu_access_pointer(nf_br_ops)) {
++		skb_dst_drop(skb);
++		nf_reset_ct(skb);
++	}
++
+ 	spin_lock(&queue->lock);
+-	if (!netif_running(br->dev) || skb_queue_len(queue) >= 256) {
++	if (!netif_running(br->dev) || skb_queue_len(queue) >= 2048) {
+ 		spin_unlock(&queue->lock);
+ 		dev_core_stats_tx_dropped_inc(br->dev);
+ 		kfree_skb_reason(skb, SKB_DROP_REASON_FULL_RING);
+ 		return true;
+ 	}
+ 	wake = skb_queue_empty(queue);
+-	now = ktime_get_ns();
+-	burst = now - br->local_udp_last_ns < BR_LOCAL_UDP_BURST_NS;
+-	br->local_udp_last_ns = now;
+ 	__skb_queue_tail(queue, skb);
+-	if (wake && burst) {
++	if (wake) {
+ 		WRITE_ONCE(br->local_udp_cpu, cpu);
+ 		hrtimer_start(&br->local_udp_timer, ns_to_ktime(BR_LOCAL_UDP_BATCH_NS),
+ 			      HRTIMER_MODE_REL_PINNED_SOFT);
+-	} else if (wake) {
++	} else if (skb_queue_len(queue) == BR_LOCAL_UDP_BATCH_PKTS) {
++		hrtimer_try_to_cancel(&br->local_udp_timer);
+ 		queue_work_on(cpu, system_bh_wq, &br->local_udp_work);
+ 	}
+ 	spin_unlock(&queue->lock);
+@@ -224,7 +229,8 @@
+ 	if (rcu_access_pointer(dev->nf_hooks_egress))
+ 		goto out;
+ #endif
+-	skb_dst_force(skb);
++	if (rcu_access_pointer(nf_br_ops))
++		skb_dst_force(skb);
+ 	queued = br_local_udp_enqueue(netdev_priv(dev), skb);
+ out:
+ 	rcu_read_unlock_bh();

@@ -58,7 +58,9 @@ static int rpc_iwinfo_scan_run(const char *method, struct blob_attr *m) {
  return 0;
 }
 static int test_timeout(struct uloop_timeout *t, int ms) {
- return uloop_timeout_set(t, ms==30000 ? 250:ms);
+ if (ms < 1000) return uloop_timeout_set(t, ms);
+ assert(ms == 18000);
+ return uloop_timeout_set(t, 250);
 }
 #define uloop_timeout_set test_timeout
 '''

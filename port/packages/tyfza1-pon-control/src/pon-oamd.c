@@ -86,7 +86,8 @@ static int identity_load(const char *directory, struct pon_oam_identity *identit
 #undef COPY_OPTION
 	identity->loid_configured = identity->loid[0] != 0;
 done:
-	uci_free_context(config.context);
+	if (config.context)
+		uci_free_context(config.context);
 	return ret;
 }
 
@@ -257,7 +258,19 @@ int main(int argc, char **argv)
 	while ((option = getopt_long(argc, argv, "i:n:c:m:s:t", options, NULL)) != -1) {
 		switch (option) {
 		case 'i': interface = optarg; break;
-		case 'n': llid = strtoul(optarg, NULL, 10); break;
+		case 'n': {
+			char *end;
+			unsigned long index;
+
+			errno = 0;
+			index = strtoul(optarg, &end, 10);
+			if (optarg[0] < '0' || optarg[0] > '9' || *end || errno || index >= 32) {
+				fprintf(stderr, "Invalid LLID index: expected a decimal number from 0 to 31\n");
+				return 2;
+			}
+			llid = index;
+			break;
+		}
 		case 'c': configuration = optarg; break;
 		case 'm': mpcp = optarg; break;
 		case 's': state_directory = optarg; break;
@@ -265,8 +278,6 @@ int main(int argc, char **argv)
 		default: return 2;
 		}
 	}
-	if (llid >= 32)
-		return 2;
 	if (pon_backend_init(&backend, mpcp))
 		return 2;
 	backend.llid = llid;

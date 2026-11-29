@@ -8,6 +8,7 @@
 struct rtl_xgpon_mac_saved {
 	struct rtl_xgtc_puc_saved puc;
 	unsigned int upstream[256], downstream[256], pdc[256][2];
+	bool complete;
 };
 
 /* Original backup_ponmac covers GEM maps as well as the PUC scheduler state.

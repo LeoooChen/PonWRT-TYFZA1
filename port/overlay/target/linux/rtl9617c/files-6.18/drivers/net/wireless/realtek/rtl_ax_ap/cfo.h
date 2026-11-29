@@ -3,6 +3,11 @@
 #define RTL_AX_AP_CFO_H
 #include "power.h"
 
+struct rtl_ax_cfo_samples {
+	unsigned int count;
+	int sum;
+};
+
 struct rtl_ax_cfo {
 	bool initialized, adjusting, timer_enabled, manual_tolerance, dynamic_acceleration, track_data;
 	bool trim_incomplete;
@@ -14,8 +19,8 @@ struct rtl_ax_cfo {
 	u16 timer_period, trigger_frame_threshold;
 	u8 damping[16], divergence[8];
 	u8 sample_peer;
-	unsigned int samples;
-	int sum, last;
+	struct rtl_ax_cfo_samples samples[128];
+	int last;
 };
 
 static inline int rtl_ax_cfo_set_cap(const struct rtl_ax_io *io,
@@ -32,6 +37,19 @@ static inline int rtl_ax_cfo_set_cap(const struct rtl_ax_io *io,
 	if (!ret)
 		cfo->crystal_current = cap;
 	return ret;
+}
+
+static inline void rtl_ax_cfo_digital(const struct rtl_ax_io *io, int preamble_q2)
+{
+	int correction = 0;
+
+	if (preamble_q2) {
+		int manual = io->read32(io->ctx, 0x14264) & 0xff;
+
+		correction = preamble_q2 * (1 << 12) / 625;
+		correction += preamble_q2 > 0 ? manual : -manual;
+	}
+	rtl_ax_update32(io, 0x14a40, 0x3fff, (u32)correction & 0x3fff);
 }
 
 static inline void rtl_ax_cfo_initialize(const struct rtl_ax_io *io,

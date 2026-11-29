@@ -9,13 +9,16 @@ import sys
 import tempfile
 
 root = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(root / 'port/tools'))
+from project_paths import kernel_directory
+
 sys.path.insert(0, str(root / 'analysis/python-deps'))
 from unicorn import Uc, UC_ARCH_MIPS, UC_MODE_MIPS32, UC_MODE_LITTLE_ENDIAN, UC_HOOK_MEM_WRITE
 from unicorn.mips_const import UC_MIPS_REG_A0, UC_MIPS_REG_SP, UC_MIPS_REG_PC
 
 binary = (Path(sys.argv[1]) / 'pe-tx.bin').read_bytes()
 # The driver-owned deadline uses the same policy as mac80211's skb queues.
-kernel = root / 'sources/openwrt/build_dir/target-aarch64_cortex-a55_musl/linux-rtl9617c_generic/linux-6.18.55'
+kernel = kernel_directory(root / 'sources/openwrt')
 source = (kernel / 'net/mac80211/sta_info.c').read_text()
 start = source.index('unsigned long ieee80211_sta_ps_buffer_timeout(')
 end = source.index('\nEXPORT_SYMBOL_GPL(ieee80211_sta_ps_buffer_timeout);', start)
@@ -76,7 +79,7 @@ class Radio:
         self.u = Uc(UC_ARCH_MIPS, UC_MODE_MIPS32 | UC_MODE_LITTLE_ENDIAN)
         for address, size in [(0x1fc00000, 0x10000), (BASE, 0x80000), (NI, 0x10000),
                               (BAR, 0x10000), (EPP, 0x40000), (PAYLOAD, 0x600000),
-                              (RING, 0x4000), (PAGES, 0x32000), (0x10020000, 0x1000)]:
+                              (RING, 0x6000), (PAGES, 0x62000), (0x10020000, 0x1000)]:
             self.u.mem_map(address, size)
         self.u.mem_write(0x1fc00000, binary)
         initialize(self.u, BASE, requests=inflight or 2048, occupied=inflight)
@@ -88,7 +91,6 @@ class Radio:
         self.put(NI + 0x659c, 1 << 24)
         self.put(NI + 0x6340, 0x8000007c)
         self.put(NI + 0x6380, 0x80000000)
-        self.put(BAR + 0x1058, 255 << 16)
         self.clock(100)
         for peer in range(1, peers + 1):
             self.put(BASE + 0x39000 + peer * 4, 0)
@@ -298,6 +300,7 @@ rpq.run()
 rpq.put(BASE + 0x19e04, 2); rpq.put(BASE + 0xe814, 1); rpq.put(BASE + 0xe81c, 1 << 16)
 rpq.run()
 rpq.put(BASE + 0x19e04, 4); rpq.put(BASE + 0xe814, 2); rpq.run()
+rpq.put(BAR + 0xc438, 100 * 1000000 + 120); rpq.run()
 assert rpq.get(BASE + 0x28000) == 1 and rpq.get(BASE + 0x28004) == 2
 reports, forwarded = 0x07800000, 0x07900000
 rpq.u.mem_map(reports, 0x40000);rpq.u.mem_map(forwarded, 0x40000)

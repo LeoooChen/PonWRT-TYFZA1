@@ -9,10 +9,13 @@ import sys
 import tempfile
 
 root = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(root / 'port/tools'))
+from project_paths import kernel_directory
+
 driver = root / 'port/overlay/target/linux/rtl9617c/files-6.18/drivers/net/wireless/realtek/rtl_ax_ap'
 tx = (driver / 'tx.c').read_text()
 monitor = (driver / 'monitor.h').read_text()
-kernel = root / 'sources/openwrt/build_dir/target-aarch64_cortex-a55_musl/linux-rtl9617c_generic/linux-6.18.55'
+kernel = kernel_directory(root / 'sources/openwrt')
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('pe', type=Path, help='linked PE artifact directory')
 parser.add_argument('--stock', type=Path, help='original rtk_wifi6.ko for actual C/XB encoder comparison')
@@ -45,12 +48,17 @@ typedef u16 __le16;typedef u32 dma_addr_t;
 #define le16_to_cpu(x) (x)
 #define cpu_to_le16(x) (x)
 #define lower_32_bits(x) ((u32)(x))
-#define RTL_AX_TX_ENTRIES 256
+#include "rx-geometry.h"
+#include "tx-ownership.h"
+#include "traffic-flow.h"
+#define GENMASK(high, low) ((~0U >> (31 - (high))) & (~0U << (low)))
 #define RTL_AX_TX_WP_BYTES 128
 #define RTL_AX_TX_WP_ADDRESS_MAX 10
 #define RTL_AX_TX_WP_SEQUENCE_BYTES 8
 #define RTL_AX_TX_WP_ADDRESS_BYTES 6
-#define RTL_AX_TX_WD_PER_RING 264
+#define RTL_AX_TX_MAX_DMA_SEGMENTS 13
+#define RTL_AX_TX_REQ_STOP (RTL_AX_TX_REQ_ENTRIES - 32)
+#define RTL_AX_CLIENT_MACID 1
 #define PE_PROBE_MAILBOX 0x2000
 #define ETH_HLEN 14
 #define ETH_ALEN 6
@@ -81,6 +89,7 @@ typedef u16 __le16;typedef u32 dma_addr_t;
 #define IEEE80211_TX_RC_80_MHZ_WIDTH BIT(4)
 #define IEEE80211_TX_RC_40_MHZ_WIDTH BIT(5)
 #define RTL_AX_8852C 1
+#define NL80211_IFTYPE_STATION 2
 #define NL80211_IFTYPE_AP 3
 #define spin_lock_irqsave(p,f) ((void)(p),(f)=0)
 #define spin_unlock_irqrestore(p,f) ((void)(p),(void)(f))
@@ -90,28 +99,37 @@ typedef u16 __le16;typedef u32 dma_addr_t;
 struct ieee80211_hdr {u16 frame_control,duration_id;u8 addr1[6],addr2[6],addr3[6];u16 seq_ctrl;} __attribute__((packed));
 struct ieee80211_bar {u16 frame_control,duration;u8 ra[6],ta[6];u16 control,start_seq_num;} __attribute__((packed));
 struct ieee80211_tx_rate {int idx;unsigned flags,count;};
-struct key {unsigned flags,hw_key_idx,keyidx;u64 tx_pn;};
+struct key {unsigned flags,hw_key_idx,keyidx,iv_len;u64 tx_pn;};
 struct vif {unsigned type;};
 struct ieee80211_tx_info {unsigned flags;struct {unsigned flags;struct key *hw_key;struct vif *vif;struct ieee80211_tx_rate rates[1];}control;};
-struct sk_buff {u8 *data;unsigned len,priority;struct ieee80211_tx_info info;};
+struct sk_buff {u8 *data;unsigned len,priority;struct ieee80211_tx_info info;
+ struct {unsigned nr_frags;} shared; struct sk_buff *frags,*next;};
 #define IEEE80211_SKB_CB(s) (&(s)->info)
+#define skb_shinfo(s) (&(s)->shared)
+#define skb_has_frag_list(s) ((s)->frags != NULL)
+#define skb_is_nonlinear(s) (skb_shinfo(s)->nr_frags || skb_has_frag_list(s))
+#define skb_headlen(s) ((s)->len)
+#define skb_walk_frags(s,part) for ((part)=(s)->frags;(part);(part)=(part)->next)
 struct rtl_ax_station {unsigned macid;};
 struct ieee80211_sta {void *drv_priv;struct {struct {unsigned ampdu_density;}ht_cap;}deflink;};
 struct ieee80211_tx_control {struct ieee80211_sta *sta;};
 struct scatterlist {u32 dma,len;};
 struct rtl_ax_tx_mapping {struct scatterlist sg[10];unsigned count,dma_count;};
-struct rtl_ax_tx_slot {struct sk_buff *skb;dma_addr_t dma;unsigned bytes,ring,key_index,macid,tid;bool encrypted,pe_sequence,firmware_rate;struct rtl_ax_tx_mapping *mapping;};
+struct rtl_ax_tx_slot {struct sk_buff *skb;dma_addr_t dma;unsigned bytes,ring,key_index,macid,tid;bool encrypted,pe_sequence,firmware_rate,quota_counted;struct rtl_ax_tx_mapping *mapping;};
 struct rtl_ax_io {void *ctx;void (*write16)(void *,unsigned,unsigned);};
 struct rtl_ax_tx {bool running,dfs_blocked,pe_active,checksum_enabled,queues_stopped;
- bool peer_qos[128],peer_authorized[128],peer_asleep[128],peer_offloaded[128];u32 peer_rates[128];
+ bool peer_qos[128],peer_authorized[128],peer_asleep[128],peer_offloaded[128],peer_client[128],peer_preload[128];u32 peer_rates[128];
  int lock;struct {void *memory;}pe;u8 *pages,*headers,*ring;u32 pages_dma;
- unsigned pe_producer,producer[6],wd_producer[6],pending[256],occupied,last_sequence,last_words[14];
- struct rtl_ax_tx_slot slots[256];const struct rtl_ax_io *io;
+ unsigned pe_producer,pe_consumer_cached,producer[6],wd_producer[6],pending[RTL_AX_TX_ENTRIES],occupied,last_sequence,last_words[14];
+ struct rtl_ax_tx_slot slots[RTL_AX_TX_ENTRIES];const struct rtl_ax_io *io;
+ struct rtl_ax_traffic_flow peer_flows[128][8];
+ u32 peer_bytes[128],peer_packets[128],ac_packets[4],ac_pending[128][4],wmm_quota;
+ u64 wmm_dropped;
  void (*peer_ready)(void *);void *peer_ready_context;
  u64 stopped,full,hardware_pn,encrypted,pe_ethernet,scatter_packets,scatter_segments,submitted,traffic_bytes;
  u64 linearized_packets,amsdu_packets,fast_xmit,prepare_ns,ampdu_submitted,submitted_ring[6],queue_stops;
  u32 last_eth_dma;u8 last_eth[14];};
-struct rtl_ax_ap {struct rtl_ax_tx *tx;unsigned chip,tx_unimplemented;struct {unsigned aggregation[16];}tx_ba[128];struct {int n_bitrates;struct {unsigned hw_value;}bitrates[12];}band;};
+struct rtl_ax_ap {struct rtl_ax_tx *tx;unsigned chip,tx_unimplemented;bool sta_role;struct {unsigned aggregation[16];bool short_wd;}tx_ba[128];struct {int n_bitrates;struct {unsigned hw_value;}bitrates[12];}band;};
 struct ieee80211_hw {struct rtl_ax_ap *radio;};
 static unsigned freed,maps,doorbells;
 static bool ieee80211_is_ctl(u16 f){return (f&12)==4;}
@@ -130,21 +148,24 @@ static u8 *ieee80211_get_qos_ctl(struct ieee80211_hdr *h){return (u8 *)h+24;}
 static unsigned ieee80211_rate_get_vht_nss(const struct ieee80211_tx_rate *r){return ((unsigned)r->idx>>4)+1;}
 static unsigned ieee80211_rate_get_vht_mcs(const struct ieee80211_tx_rate *r){return r->idx&15;}
 static bool is_multicast_ether_addr(const u8 *p){return *p&1;}
+static u16 get_unaligned_le16(const void *p){u16 v;memcpy(&v,p,2);return v;}
 static u32 get_unaligned_le32(const void *p){u32 v;memcpy(&v,p,4);return v;}
 static void put_unaligned_le32(u32 v,void *p){memcpy(p,&v,4);}
 static void rtl_ax_store32(void *p,u32 v){memcpy(p,&v,4);}
 #define rtl_ax_ap_read32 get_unaligned_le32
 static u64 ktime_get_ns(void){return 0;}
 static bool rtl_ax_datapath_profile;
-static void ieee80211_stop_queues(struct ieee80211_hw *hw){(void)hw;assert(0);}
+static void rtl_ax_tx_stop_for_credit(struct rtl_ax_tx *tx,struct ieee80211_hw *hw){(void)tx;(void)hw;assert(0);}
 static void ieee80211_free_txskb(struct ieee80211_hw *hw,struct sk_buff *s){(void)hw;(void)s;freed++;}
 static struct rtl_ax_ap *rtl_ax_monitor_radio(struct ieee80211_hw *hw){return hw->radio;}
 static unsigned rtl_ax_tx_basic_rate(struct rtl_ax_ap *r,struct ieee80211_sta *s,struct ieee80211_tx_info *i){(void)r;(void)s;(void)i;return 4;}
 static unsigned find_first_zero_bit(const unsigned *p,unsigned n){(void)p;(void)n;return 0;}
 static void __set_bit(unsigned n,unsigned *p){p[n]=1;}
 static void ni_route_sleep(struct rtl_ax_tx *tx,unsigned id){(void)tx;(void)id;assert(0);}
-static int rtl_ax_tx_map(struct rtl_ax_tx *tx,struct sk_buff *s,struct rtl_ax_tx_slot *slot,bool *linearized,bool separate){
- (void)tx;(void)linearized;assert(!separate);assert(s->len==20);slot->dma=0x09000000;maps++;return 1;}
+static int rtl_ax_tx_map(struct rtl_ax_tx *tx,struct sk_buff *s,struct rtl_ax_tx_slot *slot,
+ bool *linearized,unsigned max_addresses,bool *inline_head){
+ (void)tx;(void)linearized;assert(!*inline_head&&max_addresses==RTL_AX_TX_WP_ADDRESS_MAX);
+ assert(s->len==20);slot->dma=0x09000000;maps++;return 1;}
 static void rtl_ax_tx_unmap(struct rtl_ax_tx *tx,const struct rtl_ax_tx_slot *slot){(void)tx;(void)slot;assert(0);}
 static void rtl_ax_security_tx(u8 *page,unsigned id,unsigned key,u64 pn){(void)page;(void)id;(void)key;(void)pn;assert(0);}
 static void write16(void *ctx,unsigned reg,unsigned value){(void)ctx;assert(reg==0x1078&&value==1);doorbells++;}
@@ -161,12 +182,12 @@ code = '#define RTL_AX_TX_WP_FRAGMENT_BYTES 2047\n#define min(a,b) ((a)<(b)?(a):
 arrays = tx[tx.index('static const u8 rtl_ax_tx_channels'):tx.index('\nstruct rtl_ax_tx_mapping')]
 code += '#define RTL_AX_TX_RINGS 6\n' + arrays
 code += function((driver / 'transport.h').read_text(), 'rtl_ax_txbd')
-for name in ('rtl_ax_tx_wd', 'rtl_ax_tx_checksum', 'rtl_ax_tx_raw_fw_rate', 'rtl_ax_tx_submit'):
+for name in ('rtl_ax_tx_req_used', 'rtl_ax_tx_wd', 'rtl_ax_tx_checksum', 'rtl_ax_tx_raw_fw_rate', 'rtl_ax_tx_submit'):
     code += function(tx, name)
 code += function(monitor, 'rtl_ax_monitor_tx')
 code += r'''
 int main(void){
- static u8 memory[0x20000],pages[6*264*128],headers[384*128],ring[6*256*8];
+ static u8 memory[0x80000],pages[RTL_AX_TX_WD_PAGES*128],headers[RTL_AX_TX_ENTRIES*128],ring[RTL_AX_TX_RINGS*RTL_AX_TX_ENTRIES*8];
  const u8 original[20]={0x84,0,0,0,2,1,2,3,4,5,2,6,7,8,9,10,4,0x60,0xc0,0xab};
  struct rtl_ax_station private={7};struct ieee80211_sta sta={.drv_priv=&private,.deflink={.ht_cap={7}}};
  const struct rtl_ax_io io={.write16=write16};
@@ -186,12 +207,12 @@ int main(void){
   assert(!memcmp(skb.data,original,20));
   if(pe){
    u32 *q=(void *)(memory+0x4000);
-   assert(q[1]==(4|1<<16)&&q[2]==(20|16<<16|1<<24));
+   assert(q[1]==(4|1<<20)&&q[2]==(20|16<<16|1<<24));
    assert(q[3]==4&&q[4]==7U<<24&&!q[5]&&!q[6]&&!q[7]);
    assert(q[8]==0x09000000&&q[9]==20);
    assert(fwrite(q,1,128,stdout)==128);
   }else{
-   u8 *wd=pages+4*264*128;
+   u8 *wd=pages+4*RTL_AX_TX_WD_PER_RING*128;
    assert(((get_unaligned_le32(wd)>>11)&31)==8);
    assert(get_unaligned_le32(wd+8)==(7U<<24|0x12<<17|20));
    assert(!(get_unaligned_le32(wd+12)&~BIT(13))&&!get_unaligned_le32(wd+36));
@@ -209,7 +230,7 @@ with tempfile.TemporaryDirectory(prefix='radio-tx-bar-') as directory:
     c, exe = Path(directory) / 'bar.c', Path(directory) / 'bar'
     c.write_text(code)
     subprocess.run(['cc', '-O1', '-g', '-Wall', '-Wextra', '-Werror', '-Wno-unused-function',
-                    '-fsanitize=address,undefined', str(c), '-o', str(exe)], check=True)
+                    '-fsanitize=address,undefined', '-I' + str(driver), str(c), '-o', str(exe)], check=True)
     output = subprocess.check_output([str(exe)])
 assert len(output) == 512
 sys.path.insert(0, str(root / 'analysis/python-deps'))
@@ -226,7 +247,7 @@ for index in range(2):
     request = output[(index + 2) * 128:(index + 3) * 128]
     u = Uc(UC_ARCH_MIPS, UC_MODE_MIPS32 | UC_MODE_LITTLE_ENDIAN)
     base, mailbox, ring, pages, data = 0x04000000, 0x04002000, 0x05000000, 0x05100000, 0x09000000
-    for address, size in ((0x1fc00000, 0x10000), (base, 0x20000), (ring, 0x10000), (pages, 0x32000), (data, 0x1000)):
+    for address, size in ((0x1fc00000, 0x10000), (base, 0x80000), (ring, 0x10000), (pages, 0x62000), (data, 0x1000)):
         u.mem_map(address, size)
     u.mem_write(0x1fc00000, (args.pe / 'pe-tx.bin').read_bytes())
     u.mem_write(base + 0x4000, request)
@@ -246,9 +267,10 @@ for index in range(2):
                             (UC_MIPS_REG_A2, base + 0x4000), (UC_MIPS_REG_A3, base + 0x7000),
                             (UC_MIPS_REG_SP, base + 0x1fff0)):
         u.reg_write(register, value | 0xa0000000)
-    u.reg_write(UC_MIPS_REG_RA, 0x9fc01ff0)
-    u.emu_start(symbols['pe_build_tx'], 0x9fc01ff0, count=100000)
-    wd = bytes(u.mem_read(pages + 4 * 264 * 128, 128))
+    u.reg_write(UC_MIPS_REG_RA, 0x9fc0fff0)
+    u.emu_start(symbols['pe_build_tx'], 0x9fc0fff0, count=100000)
+    page = struct.unpack('<I', u.mem_read(ring + 4 * 512 * 8 + 4, 4))[0]
+    wd = bytes(u.mem_read(page, 128))
     assert wd[64:70] == arm[64:70]
     for offset in (0, 4, 8, 28, 32, 36, 40, 48):
         assert struct.unpack_from('<I', wd, offset) == struct.unpack_from('<I', arm, offset), offset

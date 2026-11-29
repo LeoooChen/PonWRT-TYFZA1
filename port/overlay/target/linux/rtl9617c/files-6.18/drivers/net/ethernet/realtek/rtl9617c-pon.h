@@ -67,6 +67,10 @@ struct rtl9617c_pon {
 	bool xgpon_recover;
 	bool xgpon_watchdog_armed, xgpon_restore_pending;
 	bool xgpon_rogue_pending;
+	bool xgpon_restart_pending;
+	struct rtl_xgpon_mac_saved *xgpon_restart_saved;
+	bool xgpon_restart_control_valid;
+	u32 xgpon_restart_mac, xgpon_restart_burst;
 	u32 xgpon_rogue_last_ms, xgpon_rogue_count[2];
 	unsigned long xgpon_health_at, xgpon_restore_at;
 	u32 xgpon_health_state, xgpon_health_grants, xgpon_health_matches, xgpon_health_no_grants;
@@ -121,6 +125,7 @@ struct rtl9617c_pon {
 	int epon_llid_cleanup_error;
 	u8 epon_sla[8][88], epon_sla_length[8];
 	bool pdc_configured;
+	bool pdc_to_fe; /* EPON business destination, independent of NI teardown. */
 	int pdc_error;
 	bool puc_configured;
 	int puc_error;

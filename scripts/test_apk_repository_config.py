@@ -1,17 +1,17 @@
 #!/usr/bin/env python3
 """Exercise repository selection through the real overlay synchronization script."""
 from pathlib import Path
+import json
 import os
 import shutil
 import subprocess
 import tempfile
 
 root = Path(__file__).resolve().parents[1]
-script = (root / 'port/scripts/sync-overlay.sh').read_text()
 with tempfile.TemporaryDirectory(prefix='tyfza1-apk-config-') as directory:
     work = Path(directory)
     port, tree = work / 'port', work / 'openwrt'
-    for path in ('scripts', 'configs', 'host-patches', 'overlay/target/linux/rtl9617c',
+    for path in ('scripts', 'configs', 'tools', 'host-patches', 'overlay/target/linux/rtl9617c',
                  'packages/luci-app-tyfza1-pon', 'packages/tyfza1-pon-control',
                  'packages/tyfza1-storage'):
         (port / path).mkdir(parents=True, exist_ok=True)
@@ -40,12 +40,14 @@ with tempfile.TemporaryDirectory(prefix='tyfza1-apk-config-') as directory:
                     '-c', 'user.email=fixture@example.invalid', 'commit',
                     '--allow-empty', '-qm', 'fixture'], check=True)
     revision = subprocess.check_output(['git', '-C', str(tree), 'rev-parse', 'HEAD'], text=True).strip()
+    shutil.copyfile(root / 'port/tools/project_paths.py', port / 'tools/project_paths.py')
+    (port / 'sources.lock.json').write_text(json.dumps({'openwrt': {'commit': revision}}))
     sync = port / 'scripts/sync-overlay.sh'
-    sync.write_text(script.replace('PIN=79bc56cb7483bc716da07c369530b792631904b4', 'PIN=' + revision))
+    shutil.copyfile(root / 'port/scripts/sync-overlay.sh', sync)
     env = {k: v for k, v in os.environ.items() if k not in
            ('TYFZA1_APK_REPOSITORY', 'GITHUB_REPOSITORY', 'RELEASE_TAG', 'TYFZA1_CONFIG')}
     config = tree / '.config'
-    original = 'CONFIG_PACKAGE_keep=y\nCONFIG_VERSION_REPO="https://old.example/build"\n'
+    original = 'CONFIG_PACKAGE_keep=y\n# CONFIG_PACKAGE_kmod-macvlan is not set\nCONFIG_VERSION_REPO="https://old.example/build"\n'
     config.write_text(original)
 
     # Local builds discard stale release URLs and use official feeds alone.

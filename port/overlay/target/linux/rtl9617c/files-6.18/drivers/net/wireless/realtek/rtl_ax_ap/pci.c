@@ -161,12 +161,18 @@ struct rtl_ax_ap {
 	bool offload_retry;
 	struct wiphy_work ra_update_work;
 	DECLARE_BITMAP(ra_pending, 128);
+	struct rtl_ax_bfee_params bfee[128];
+	u16 bfee_default[2];
+	bool bfee_active;
 	bool peer_authorized[128];
 	u64 offload_started;
 	int offload_result;
 	spinlock_t pn_lock;
 	struct hrtimer tx_batch_timer;
+	ktime_t tx_tail_deadline; /* Owned by tx_tasklet; reset after tasklet_kill. */
 	unsigned int tx_batch_cpu;
+	unsigned int tx_batch_us;
+	unsigned int tx_batch_frames;
 	struct work_struct tx_batch_dispatch;
 	struct tasklet_struct tx_tasklet;
 	atomic_t txq_schedule;
@@ -186,6 +192,7 @@ struct rtl_ax_ap {
 	struct wiphy_delayed_work cleanup_work;
 	struct wiphy_delayed_work ra_work;
 	struct wiphy_delayed_work dm_work;
+	unsigned int dm_tick;
 	struct rtl_ax_traffic_peer traffic[128];
 	struct rtl_ax_traffic_wmm traffic_wmm;
 	u8 traffic_peer;
@@ -447,9 +454,11 @@ static int rtl_ax_receive(void *ctx, const struct rtl_ax_rx_packet *packet)
 		if (ra_sample > 0 && radio->ra_registered[sample.macid]) {
 			rtl_ax_ra_rssi_sample(&radio->ra_rssi_state[sample.macid], &sample,
 				radio->ra_rssi[sample.macid]);
-			if (sample.cfo_valid && sample.macid == radio->cfo.sample_peer) {
-				radio->cfo.sum += sample.cfo;
-				radio->cfo.samples++;
+			if (sample.cfo_valid && radio->chip == RTL_AX_8852C &&
+			    READ_ONCE(radio->peer_authorized[sample.macid]) &&
+			    !READ_ONCE(radio->scanning)) {
+				radio->cfo.samples[sample.macid].sum += sample.cfo;
+				radio->cfo.samples[sample.macid].count++;
 			}
 			radio->ra_rssi_samples[sample.macid]++;
 		}
@@ -1824,11 +1833,15 @@ static int rtl_ax_rxdck_tracking_locked(struct rtl_ax_ap *radio)
 	if (radio->chip != RTL_AX_8852C || !radio->channel.configured ||
 	    !radio->rxdck_channel || !rtl_ax_c_rxdck_track(&radio->rxdck,
 		 radio->channel.band, radio->rf_runtime.thermal)) return 0;
+	if (!rtl_ax_tx_running(radio->tx))
+		return 0;
 	ret = rtl_ax_tx_pause(radio->tx);
-	if (ret) return ret;
+	if (ret) {
+		rtl_ax_tx_open(radio->tx);
+		return ret;
+	}
 	/* Actual thermal trigger@2f565c waits2000*10us after TMAC pause. */
-	for (unsigned int i = 0; i < 2000; i++)
-		radio->io.delay_us(radio->io.ctx, 10);
+	usleep_range(20000, 21000);
 	ret = rtl_ax_c_rxdck_start(&radio->io, &radio->rxdck,
 		radio->c_tssi.ready, RTL_AX_RXDCK_THERMAL);
 	rtl_ax_tx_open(radio->tx);
@@ -2524,7 +2537,7 @@ static ssize_t radio_edca_show(struct device *dev,
 			ac, !!(radio->edca_valid & BIT(ac)), addresses[ac], radio->edca_words[ac],
 			rtl_ax_read32(radio, addresses[ac]));
 	length += sysfs_emit_at(buffer, length, "WMM=%u timeout=%u streams=%u selected_MACID=%u busy=%u\n",
-		radio->traffic_wmm.enabled, radio->traffic_wmm.timeout, radio->traffic_wmm.streams,
+		radio->traffic_wmm.enabled, radio->traffic_wmm.hold_ms / 500, radio->traffic_wmm.streams,
 		radio->traffic_peer, radio->traffic_busy);
 	for (ac = 1; ac < 128 && length < PAGE_SIZE - 160; ac++) {
 		const struct rtl_ax_traffic_peer *p = &radio->traffic[ac];

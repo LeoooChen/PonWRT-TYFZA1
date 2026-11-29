@@ -7,6 +7,7 @@ from pe_tx_ownership_fixture import initialize
 import struct
 import subprocess
 import sys
+import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'analysis/python-deps'))
@@ -27,15 +28,36 @@ RXMB, TXMB = RX + 0x2000, TX + 0x2000
 WRITE, READ, BUILD = 193, 194, 0x1b000
 REGISTERS = (0x1058, 0x105c, 0x1060, 0x1064, 0x1078, 0x107c)
 CHANNELS = (0, 1, 2, 3, 8, 9)
-NEXT = (0, 7, 28, 93, 194, 255)
+RADIO = ROOT / 'port/overlay/target/linux/rtl9617c/files-6.18/drivers/net/wireless/realtek/rtl_ax_ap'
+with tempfile.TemporaryDirectory() as directory:
+    probe = Path(directory) / 'geometry'
+    source = '''#include <stdio.h>
+#include "rx-geometry.h"
+#include "tx-ownership.h"
+int main(void) { printf("%u %u %u %u", RTL_AX_TX_ENTRIES, RTL_AX_TX_WD_PER_RING,
+    RTL_AX_TX_REQ_ENTRIES, RTL_AX_NI_ID_BASE); }
+'''
+    subprocess.run(['cc', '-I', str(RADIO), '-x', 'c', '-', '-o', str(probe)], input=source, text=True, check=True)
+    ENTRIES, WD_PER_RING, REQ_ENTRIES, NI_ID_BASE = map(int, subprocess.check_output([probe]).split())
+assert (ENTRIES, WD_PER_RING - ENTRIES, REQ_ENTRIES) == (512, 8, 256)
+TX_MASK, REQ_MASK = ENTRIES - 1, REQ_ENTRIES - 1
+RING_BYTES = len(REGISTERS) * ENTRIES * 8
+PAGE_BYTES = len(REGISTERS) * WD_PER_RING * 128
+PAGE_MAP = (PAGE_BYTES + 4095) & ~4095
+REQ_START = REQ_MASK - 1
+NEXT = (0, 7, 28, 93, 194, TX_MASK)
+
+
+def ring_info(ring, slot):
+    return ring | (slot & TX_MASK) << 8 | ((slot + 1) & TX_MASK) << 20
 
 
 class Machine:
     def __init__(self, sequence=0, paired=True):
         self.u = Uc(UC_ARCH_MIPS, UC_MODE_MIPS32 | UC_MODE_LITTLE_ENDIAN)
         for address, size in ((0x1fc00000, 0x10000), (RX, 0x20000),
-                              (TX, 0x80000), (BAR, 0x10000), (RING, 0x4000),
-                              (PAGES, 0x32000), (PAYLOAD, 0x10000),
+                              (TX, 0x80000), (BAR, 0x10000), (RING, RING_BYTES),
+                              (PAGES, PAGE_MAP), (PAYLOAD, 0x10000),
                               (TABLE, 0x1000), (RX_BUFFER, 0x4000),
                               (0x10000000, 0x10000), (0x10020000, 0x1000)):
             self.u.mem_map(address, size)
@@ -45,7 +67,7 @@ class Machine:
             for index, value in ((2, BAR | 0xa0000000), (3, 1),
                                  (140, mailbox | 0xa0000000), (142, 1)):
                 self.put(mailbox + index * 4, value)
-        for index, value in ((8, 254), (9, 254), (11, RING), (12, PAGES),
+        for index, value in ((8, REQ_START), (9, REQ_START), (11, RING), (12, PAGES),
                              (188, RXMB if paired else 0),
                              (WRITE, sequence), (READ, sequence)):
             self.put(TXMB + index * 4, value)
@@ -54,7 +76,7 @@ class Machine:
         self.put(TABLE, RX_BUFFER)
         self.hardware = [0x8140 + ring for ring in range(6)]
         for ring, register in enumerate(REGISTERS):
-            self.put(BAR + register, self.hardware[ring] << 16 | ((NEXT[ring] - 1) & 255))
+            self.put(BAR + register, self.hardware[ring] << 16 | ((NEXT[ring] - 1) & TX_MASK))
         self.contexts = {}
         for name, mailbox, allocation in (('PE1', TXMB, TX), ('PE0', RXMB, RX)):
             self.u.reg_write(UC_MIPS_REG_A0, mailbox | 0xa0000000)
@@ -69,7 +91,7 @@ class Machine:
         self.u.hook_add(UC_HOOK_MEM_READ, self.read,
                         begin=TXMB + WRITE * 4, end=TXMB + WRITE * 4 + 3)
         self.u.hook_add(UC_HOOK_MEM_READ, self.read,
-                        begin=RING, end=RING + 0x3fff)
+                        begin=RING, end=RING + RING_BYTES - 1)
         self.u.hook_add(UC_HOOK_CODE, self.step)
         self.u.hook_add(UC_HOOK_BLOCK, self.block)
 
@@ -84,10 +106,12 @@ class Machine:
         kind = None
         if address in [BAR + register for register in REGISTERS]:
             kind = 'doorbell'
-        elif RING <= address < RING + 0x4000 or PAGES <= address < PAGES + 0x31800:
+        elif RING <= address < RING + RING_BYTES or PAGES <= address < PAGES + PAGE_BYTES:
             kind = 'descriptor'
         elif TXMB + WRITE * 4 <= address <= TXMB + READ * 4:
             kind = 'handoff'
+        elif address == TXMB + 9 * 4:
+            kind = 'request_credit'
         elif address in (RXMB + 4 * 4, TXMB + 4 * 4):
             kind = 'command_ack'
         if kind:
@@ -102,7 +126,7 @@ class Machine:
     def read(self, uc, access, address, size, value, unused):
         if address & 0x1fffffff == TXMB + WRITE * 4:
             self.events.append(('read_write', self.actor, address, size, 0))
-        if RING <= address & 0x1fffffff < RING + 0x4000:
+        if RING <= address & 0x1fffffff < RING + RING_BYTES:
             self.events.append(('drain', self.actor, address & 0x1fffffff, size, 0))
 
     def step(self, uc, address, size, unused):
@@ -146,20 +170,20 @@ class Machine:
             self.u.mem_write(address, payload)
             request = [0] * 32
             request[0] = ring
-            request[1] = ring | ((NEXT[ring] - 1) & 255) << 8 | NEXT[ring] << 16
+            request[1] = ring_info(ring, NEXT[ring] - 1)
             request[2] = len(payload) | 1 << 24
             request[3] = 4
             request[8], request[9] = address, len(payload)
-            self.u.mem_write(TX + 0x4000 + ((254 + ring) & 255) * 128,
+            self.u.mem_write(TX + 0x4000 + ((REQ_START + ring) & REQ_MASK) * 128,
                              struct.pack('<32I', *request))
-        self.put(TXMB + 8 * 4, 4)
+        self.put(TXMB + 8 * 4, (REQ_START + len(REGISTERS)) & REQ_MASK)
 
     def descriptors(self, rings):
         for ring in rings:
-            descriptor = RING + (ring * 256 + ((NEXT[ring] - 1) & 255)) * 8
+            descriptor = RING + (ring * ENTRIES + ((NEXT[ring] - 1) & TX_MASK)) * 8
             assert self.get(descriptor) == 1 << 30 | 70
-            assert self.get(descriptor + 4) == PAGES + ring * 264 * 128
-            page = bytes(self.u.mem_read(PAGES + ring * 264 * 128, 128))
+            assert self.get(descriptor + 4) == PAGES + ring * WD_PER_RING * 128
+            page = bytes(self.u.mem_read(PAGES + ring * WD_PER_RING * 128, 128))
             assert struct.unpack_from('<I', page)[0] >> 16 & 15 == CHANNELS[ring]
             length, address = struct.unpack_from('<HI', page, 64)
             assert length == 0x8000 | 80 and address == PAYLOAD + ring * 256
@@ -167,8 +191,8 @@ class Machine:
 
     def snapshot(self):
         return (bytes(self.u.mem_read(TXMB + WRITE * 4, 2 * 4)),
-                bytes(self.u.mem_read(RING, 0x4000)),
-                bytes(self.u.mem_read(PAGES, 0x32000)))
+                bytes(self.u.mem_read(RING, RING_BYTES)),
+                bytes(self.u.mem_read(PAGES, PAGE_MAP)))
 
 
 def check_publish(machine, events, rings, sequence):
@@ -183,8 +207,8 @@ def check_publish(machine, events, rings, sequence):
                               if event[0] == 'descriptor')
         assert any(event[0] == 'sync' for event in events[last_descriptor + 1:at])
         ring = REGISTERS.index(doorbell[2] - BAR)
-        last = (doorbell[4] - 1) & 255
-        assert ('drain', 'PE1', RING + (ring * 256 + last) * 8 + 4, 4, 0) in events[last_descriptor + 1:at]
+        last = (doorbell[4] - 1) & TX_MASK
+        assert ('drain', 'PE1', RING + (ring * ENTRIES + last) * 8 + 4, 4, 0) in events[last_descriptor + 1:at]
     assert events.index(acks[-1]) > events.index(doorbells[-1])
     for ring, register in enumerate(REGISTERS):
         assert machine.get(BAR + register) >> 16 == machine.hardware[ring]
@@ -207,6 +231,8 @@ for initial_sequence in (0, 15):
     events = m.run('PE1')
     sequence = (initial_sequence + 6) & 15
     check_publish(m, events, range(6), sequence)
+    credit = next(index for index, event in enumerate(events) if event[0] == 'request_credit')
+    assert events[credit - 1][0] == 'sync'
     assert m.get(TXMB + WRITE * 4) == m.get(TXMB + READ * 4) == sequence
     assert m.get(TXMB + 9 * 4) == 4
     m.descriptors(range(6))
@@ -224,7 +250,7 @@ burst.put(TXMB + 9 * 4, 0)
 burst.put(TXMB + 8 * 4, 12)
 for index in range(12):
     request = [0] * 32
-    request[0], request[1] = index, index << 8 | (index + 1) << 16
+    request[0], request[1] = index, ring_info(0, index)
     request[2], request[3] = 80 | 1 << 24, 4
     request[8], request[9] = PAYLOAD + index * 256, 80
     burst.u.mem_write(TX + 0x4000 + index * 128, struct.pack('<32I', *request))
@@ -238,17 +264,17 @@ full = Machine()
 full.run('PE1')
 full.queue()
 for ring, register in enumerate(REGISTERS):
-    producer = (NEXT[ring] - 1) & 255
+    producer = (NEXT[ring] - 1) & TX_MASK
     full.put(BAR + register, NEXT[ring] << 16 | producer)
 for index in range(6, 20):
     request = [0] * 32
     request[0] = index
-    request[1] = (index - 5) << 8 | (index - 4) << 16
+    request[1] = ring_info(0, index - 5)
     request[2] = 80 | 1 << 24
     request[3] = 4
     request[8], request[9] = PAYLOAD + index * 256, 80
     full.u.mem_write(PAYLOAD + index * 256, bytes([index]) * 80)
-    full.u.mem_write(TX + 0x4000 + ((254 + index) & 255) * 128,
+    full.u.mem_write(TX + 0x4000 + ((REQ_START + index) & REQ_MASK) * 128,
                      struct.pack('<32I', *request))
 full.put(TXMB + 8 * 4, 18)
 assert not [e for e in full.run('PE1', 50000) if e[0] == 'doorbell']
@@ -258,7 +284,7 @@ full.run('PE1')
 assert bytes(full.u.mem_read(TX + BUILD, 16 * 128)) == saved
 assert not [e for e in full.run('PE0') if e[0] in ('doorbell', 'descriptor', 'handoff')]
 for ring, register in enumerate(REGISTERS):
-    full.put(BAR + register, full.hardware[ring] << 16 | ((NEXT[ring] - 1) & 255))
+    full.put(BAR + register, full.hardware[ring] << 16 | ((NEXT[ring] - 1) & TX_MASK))
 full.run('PE1', 50000)
 assert full.get(TXMB + 9 * 4) == 18
 assert full.get(TXMB + WRITE * 4) == full.get(TXMB + READ * 4) == 4
@@ -271,14 +297,14 @@ second = TX + 0x100000
 second_mb = second + 0x2000
 dual.u.mem_map(second, 0x80000)
 initialize(dual.u, second)
-dual.u.mem_map(PAGES + 0x40000, 0x32000)
-dual.u.mem_map(RING + 0x10000, 0x10000)
+dual.u.mem_map(PAGES + PAGE_MAP, PAGE_MAP)
+dual.u.mem_map(RING + 0x10000, RING_BYTES)
 for index, value in ((2, BAR | 0xa0000000), (3, 1), (8, 1),
-                     (11, RING + 0x10000), (12, PAGES + 0x40000)):
+                     (11, RING + 0x10000), (12, PAGES + PAGE_MAP)):
     dual.put(second_mb + index * 4, value)
 request = [0] * 32
 request[0], request[2], request[3] = 10, 80 | 1 << 24, 4
-request[1] = 1 | 6 << 8 | 7 << 16
+request[1] = ring_info(1, 6)
 request[8], request[9] = PAYLOAD + 8192, 80
 dual.u.mem_write(PAYLOAD + 8192, bytes([0x77]) * 80)
 dual.u.mem_write(second + 0x4000, struct.pack('<32I', *request))
@@ -296,7 +322,7 @@ for register in REGISTERS:
 dual.run('PE1', 30000)
 dual.descriptors(range(6))
 assert dual.get(TXMB + READ * 4) == 6 and dual.get(second_mb + READ * 4) == 1
-page = bytes(dual.u.mem_read(dual.get(RING + 0x10000 + (256 + 6) * 8 + 4), 128))
+page = bytes(dual.u.mem_read(dual.get(RING + 0x10000 + (ENTRIES + 6) * 8 + 4), 128))
 assert struct.unpack_from('<HI', page, 64) == (0x8000 | 80, PAYLOAD + 8192)
 
 # Seven Ethernet buffers must remain one NI MPDU through local publication.
@@ -304,7 +330,7 @@ ni = Machine()
 ni.put(TXMB + 24 * 4, 1)
 ni.put(TXMB + 14 * 4, PAGES)
 request = [0] * 32
-request[0] = 256
+request[0] = NI_ID_BASE
 request[2] = 7 << 24 | 26 << 16 | 878
 request[3] = 4
 request[4] = 1 << 24 | 1 << 18 | 1 << 21 | 1 << 16
@@ -314,8 +340,8 @@ for part in range(7):
     frame = bytes.fromhex('0200000000020200000000030800') + bytes([part]) * 100
     ni.u.mem_write(address, frame)
     request[8 + part * 2],request[9 + part * 2] = address,len(frame)
-ni.u.mem_write(TX + 0x4000 + 254 * 128, struct.pack('<32I', *request))
-ni.put(TXMB + 8 * 4, 255)
+ni.u.mem_write(TX + 0x4000 + REQ_START * 128, struct.pack('<32I', *request))
+ni.put(TXMB + 8 * 4, REQ_MASK)
 ni.run('PE0')
 assert ni.get(TXMB + 28 * 4) == 0
 ni.run('PE1')
@@ -338,8 +364,8 @@ for entries in (1, 2, 7, 8, 10):
     request[0], request[2], request[3] = 1, entries << 24 | entries * 80, 4
     for part in range(entries):
         request[8 + part * 2], request[9 + part * 2] = PAYLOAD + part * 128, 80
-    dirty.u.mem_write(TX + 0x4000 + 254 * 128, struct.pack('<32I', *request))
-    dirty.put(TXMB + 8 * 4, 255)
+    dirty.u.mem_write(TX + 0x4000 + REQ_START * 128, struct.pack('<32I', *request))
+    dirty.put(TXMB + 8 * 4, REQ_MASK)
     dirty.run('PE1')
     used = dirty.get(RING) & 0xffff
     assert used == 64 + entries * 6
@@ -377,17 +403,17 @@ assert ni.get(TXMB + 67 * 4) == activity_event + 2
 credit = Machine()
 credit.put(TXMB + 24 * 4, 1)
 credit.put(TXMB + 14 * 4, PAGES)
-credit.put(TXMB + 32 * 4, 254)
-credit.put(BAR + REGISTERS[0], 254)  # Hardware consumer0, producer254: one free.
+credit.put(TXMB + 32 * 4, TX_MASK - 1)
+credit.put(BAR + REGISTERS[0], TX_MASK - 1)
 credit.put(TXMB + 8 * 4, 2)
 credit.put(TXMB + 9 * 4, 0)
-for index, identifier in enumerate((256, 1)):
+for index, identifier in enumerate((NI_ID_BASE, 1)):
     address = PAYLOAD + index * 256 + 80
     frame = bytes.fromhex('0200000000020200000000030800') + bytes([index]) * 66
     credit.u.mem_write(address, frame)
     request = [0] * 32
     request[0] = identifier
-    request[1] = (254 + index) << 8 | ((255 + index) & 255) << 16
+    request[1] = ring_info(0, TX_MASK - 1 + index)
     request[2] = 1 << 24 | (26 << 16 | 100 if not index else 80)
     request[3] = 4
     request[4] = 1 << 24 | 1 << 18 | 1 << 16 if not index else 0
@@ -403,7 +429,7 @@ assert credit.get(TX + 0x1d000) == 15000
 assert credit.get(TXMB + 67 * 4) == activity_event + 1
 assert credit.get(TXMB + WRITE * 4) == 2
 assert credit.get(TXMB + READ * 4) == 1
-assert credit.get(BAR + REGISTERS[0]) == 255
+assert credit.get(BAR + REGISTERS[0]) == TX_MASK
 assert bytes(credit.u.mem_read(PAGES + 128, 128)) == protected
 pending = credit.snapshot()
 credit.run('PE1')
@@ -417,7 +443,7 @@ credit.put(RXMB + 3 * 4, 2)
 events = credit.run('PE0')
 assert credit.get(RXMB + 4 * 4) == 2  # Uplink pause does not depend on TXBD.
 assert not [e for e in events if e[0] in ('descriptor', 'doorbell', 'handoff')]
-credit.put(BAR + REGISTERS[0], 1 << 16 | 255)
+credit.put(BAR + REGISTERS[0], 1 << 16 | TX_MASK)
 events = credit.run('PE1')
 assert credit.get(TXMB + READ * 4) == 2
 assert credit.get(BAR + REGISTERS[0]) == 1 << 16

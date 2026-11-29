@@ -30,7 +30,7 @@ fixture = r'''
 enum {RTL_PON_EPON_1G, RTL_PON_EPON_D10G, RTL_PON_EPON_BI10G, RTL_PON_GPON, RTL_PON_XGPON, RTL_PON_XGSPON};
 struct rtl9617c_pon {
  int lock, control_lock, mode, cleanup_error, cleanup_calls, carrier_updates;
- int epon_tx_action, epon_tx_error;
+ int epon_tx_action, epon_tx_error, pdc_error;
  bool fe_enabled, traffic_enabled, pdc_configured, puc_configured;
  void *mac; int *tx_disable;
  void *dev, *top_irq, *optical_irq;
@@ -95,6 +95,8 @@ int main(void)
    assert(disabled && !pon.traffic_enabled && pon.carrier_updates == 1);
    assert(pon.cleanup_calls == 1 && pon.fe_enabled == !!fail);
    for (unsigned int i=0; i<4; i++) assert(registers[offsets[i]/4] == 0x80000000U);
+   pon.puc_configured=pon.pdc_configured=true;pon.pdc_error=-ETIMEDOUT;
+   assert(rtl_pon_epon_traffic_locked(&pon,true)==-EAGAIN && disabled && !pon.traffic_enabled);
   }
  }
  puts("PON stop: all EPON modes disable optical TX and RX/TX gates even when FE cleanup fails; original error retained");

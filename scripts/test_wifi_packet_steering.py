@@ -11,7 +11,7 @@ with tempfile.TemporaryDirectory(prefix='wifi-steering-') as temp:
     work = Path(temp)
     for name in ['sys/class/net/wlan0/device', 'sys/class/net/wlan0/queues/rx-0',
                  'sys/class/net/usb0/device', 'sys/class/net/usb0/queues/rx-0',
-                 'sys/class/net/lan4', 'proc/irq/42', 'proc/167']:
+                 'sys/class/net/lan4', 'sys/devices/system/cpu', 'proc/irq/42', 'proc/167']:
         (work / name).mkdir(parents=True)
     (work / 'sys/class/net/wlan0/device/driver').symlink_to('/drivers/rtl_ax_ap')
     (work / 'sys/class/net/usb0/device/driver').symlink_to('/drivers/other')
@@ -33,15 +33,25 @@ with tempfile.TemporaryDirectory(prefix='wifi-steering-') as temp:
     irq = work / 'proc/irq/42/smp_affinity'
     threaded = work / 'sys/class/net/lan4/threaded'
     env = {**os.environ, 'PATH': f'{work}:{os.environ["PATH"]}'}
-    for args, expected_irq, expected_native in [([], '4', 'a'), (['1'], '4', 'a'), (['0'], 'f', '5')]:
+    for online, args, expected_irq, expected_native, expected_threaded in [
+        ('0-3', [], '4', '0', '1'),
+        ('0-3', ['1'], '4', '0', '1'),
+        ('0-3', ['0'], 'f', '5', '0'),
+        ('0', [], '1', '5', 'unchanged'),
+        ('0', ['0'], '1', '5', '0'),
+        ('0-1,3', ['1'], '1', 'a', 'unchanged'),
+        ('0,2-3', ['1'], '4', '0', '1'),
+    ]:
+        (work / 'sys/devices/system/cpu/online').write_text(online + '\n')
         native.write_text('5\n')
         other.write_text('b\n')
-        irq.write_text('f\n')
+        irq.write_text('1\n')
+        threaded.write_text('unchanged\n')
         affinity.write_text('')
         subprocess.run(['sh', str(script), *args], check=True, env=env)
         assert irq.read_text().strip() == expected_irq
-        assert threaded.read_text().strip() == ('1' if expected_irq == '4' else '0')
+        assert threaded.read_text().strip() == expected_threaded
         assert affinity.read_text().strip() == ('-p 4 167' if expected_irq == '4' else '')
         assert native.read_text().strip() == expected_native
         assert other.read_text().strip() == 'b'
-print('Wi-Fi steering: threaded NI on CPU2, local ingress on CPU1/3, disable and unrelated radios preserved')
+print('Wi-Fi steering: four-core preferences, single-core defaults, sparse CPU intersections and disable passed')

@@ -1,0 +1,20 @@
+--- a/package/base-files/files/bin/config_generate
++++ b/package/base-files/files/bin/config_generate
+@@ -344,10 +344,16 @@
+ 				uci -q set "system.@system[-1].compat_version=1.0"
+ 			fi
+ 
+-			local timezone
++			local timezone zonename log_size
+ 			if json_get_var timezone timezone; then
+ 				uci -q set "system.@system[-1].timezone=$timezone"
+ 			fi
++			if json_get_var zonename zonename; then
++				uci -q set "system.@system[-1].zonename=$zonename"
++			fi
++			if json_get_var log_size log_size; then
++				uci -q set "system.@system[-1].log_size=$log_size"
++			fi
+ 
+ 			if json_is_a ntpserver array; then
+ 				local keys key

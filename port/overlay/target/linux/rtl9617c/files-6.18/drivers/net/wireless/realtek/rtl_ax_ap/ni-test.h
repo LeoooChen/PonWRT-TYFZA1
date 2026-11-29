@@ -172,6 +172,18 @@ static int attr_write(struct rtl_ax_tx *tx, unsigned int index, const u32 *value
 	return ni_access(tx, 0x66a4, BIT(31) | BIT(30) | index);
 }
 
+/* Runtime callers still own every DMA object when pause itself fails.
+ * Teardown and ownership-changing release paths must keep using tx_pause. */
+static int ni_runtime_pause(struct rtl_ax_tx *tx)
+{
+	bool running = READ_ONCE(tx->running);
+	int ret = rtl_ax_tx_pause(tx);
+
+	if (ret && running)
+		rtl_ax_tx_open(tx);
+	return ret;
+}
+
 static int ni_uplink_stop(struct rtl_ax_tx *tx)
 {
 	void *memory;
@@ -181,7 +193,7 @@ static int ni_uplink_stop(struct rtl_ax_tx *tx)
 	memory = rtl_ax_rx_pe_memory(tx->rx);
 	put_unaligned_le32(0, memory + PE_PROBE_MAILBOX + 372);
 	dma_wmb();
-	ret = rtl_ax_tx_pause(tx);
+	ret = ni_runtime_pause(tx);
 	if (ret) return ret;
 	ret = readl_poll_timeout(tx->ni.vp + 0x1c, status, (status & RTL_AX_NI_TX_MASK) == (readl(tx->ni.vp + 0x18) & RTL_AX_NI_TX_MASK), 10, 100000);
 	if (ret) { rtl_ax_tx_open(tx); return ret; }
@@ -227,7 +239,7 @@ static int ni_uplink_start(struct rtl_ax_tx *tx, unsigned int wifi_id)
 	int ret;
 
 	if (tx->ni.uplink_memory) return 0;
-	ret = rtl_ax_tx_pause(tx);
+	ret = ni_runtime_pause(tx);
 	if (ret) return ret;
 	tx->ni.uplink_memory = dma_alloc_coherent(tx->dma_device, RTL_AX_NI_TX_BYTES, &tx->ni.uplink_dma, GFP_KERNEL);
 	if (!tx->ni.uplink_memory) { rtl_ax_tx_open(tx); return -ENOMEM; }
@@ -523,7 +535,7 @@ int rtl_ax_tx_ni_route(struct rtl_ax_tx *tx, struct net_device *netdev, unsigned
 		}
 		/* FE no longer submits this peer. Return its queued, unsent BIDs even
 		 * when the disconnected STA remains asleep; submitted WPs await RPQ. */
-		ret = rtl_ax_tx_pause(tx);
+		ret = ni_runtime_pause(tx);
 		if (ret) goto unlock;
 		put_unaligned_le32(128, tx->pe.memory + PE_PROBE_MAILBOX + 248);
 		dma_wmb();
@@ -562,7 +574,7 @@ int rtl_ax_tx_ni_route(struct rtl_ax_tx *tx, struct net_device *netdev, unsigned
 	}
 	ret = wait_event_timeout(tx->key_flush_wait, READ_ONCE(tx->occupied) <= 96, msecs_to_jiffies(1000)) ? 0 : -ETIMEDOUT;
 	if (ret) goto unlock;
-	ret = rtl_ax_tx_pause(tx);
+	ret = ni_runtime_pause(tx);
 	if (ret) goto unlock;
 	ret = ni_test_prepare(tx, macid);
 	if (ret) { ni_test_release(tx); rtl_ax_tx_open(tx); goto unlock; }
@@ -718,7 +730,7 @@ static int ni_retire_peer(struct rtl_ax_tx *tx, unsigned int macid, bool keep_rx
 	mutex_lock(&ni_test_lock);
 	ret = rtl9617c_wifi_peer_route(tx->ni.route_dev, tx->pe.memory + 0xe400 + macid * 8, false);
 	if (ret) goto unlock;
-	ret = rtl_ax_tx_pause(tx);
+	ret = ni_runtime_pause(tx);
 	if (ret) goto unlock;
 	if (!keep_rx) rtl_ax_rx_uplink_retire(tx->rx, macid);
 	ni_peer_fence(tx);
@@ -794,7 +806,7 @@ int rtl_ax_tx_ni_test(struct rtl_ax_tx *tx, unsigned int macid, unsigned int tid
 	memcpy(destination, tx->pe.memory + 0xe400 + macid * 8, 6);
 	ret = wait_event_timeout(tx->key_flush_wait, READ_ONCE(tx->occupied) <= 96, msecs_to_jiffies(1000)) ? 0 : -ETIMEDOUT;
 	if (ret) goto unlock;
-	ret = rtl_ax_tx_pause(tx);
+	ret = ni_runtime_pause(tx);
 	if (ret) goto unlock;
 	tx->ni.test_memory = dma_alloc_coherent(tx->dma_device, TEST_MEMORY_BYTES, &tx->ni.test_dma, GFP_KERNEL);
 	if (!tx->ni.test_memory) { ret = -ENOMEM; goto out; }

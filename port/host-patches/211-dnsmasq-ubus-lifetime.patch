@@ -1,0 +1,79 @@
+Subject: dnsmasq: defer ubus teardown until event dispatch returns
+
+The disconnect callback may run inside a synchronous libubus request.
+Use the existing main-loop reconnection path once that request unwinds.
+Keep the immutable DNS object name across registrations.
+
+--- a/src/ubus.c
++++ b/src/ubus.c
+@@ -22,6 +22,7 @@
+ 
+ static struct blob_buf b;
+ static int error_logged = 0;
++static int connection_lost;
+ 
+ static int ubus_handle_metrics(struct ubus_context *ctx, struct ubus_object *obj,
+ 			       struct ubus_request_data *req, const char *method,
+@@ -94,32 +95,37 @@
+   /* Forces re-initialization when we're reusing the same definitions later on. */
+   ubus_object.id = 0;
+   ubus_object_type.id = 0;
++  ubus_object.has_subscribers = 0;
++  ubus_dns_object.id = 0;
++  ubus_dns_object_type.id = 0;
++  ubus_dns_object.has_subscribers = 0;
++  connection_lost = 0;
+ }
+ 
+ static void ubus_disconnect_cb(struct ubus_context *ubus)
+ {
+-  int ret;
+-
+-  ret = ubus_reconnect(ubus, NULL);
+-  if (ret)
+-    {
+-      my_syslog(LOG_ERR, _("Cannot reconnect to UBus: %s"), ubus_strerror(ret));
+-
+-      ubus_destroy(ubus);
+-    }
++  (void)ubus;
++  connection_lost = 1;
+ }
+ 
+ char *ubus_init()
+ {
+   struct ubus_context *ubus = NULL;
+-  char *dns_name;
++  static char *dns_name;
+   int ret = 0;
+ 
+   if (!(ubus = ubus_connect(NULL)))
+     return NULL;
+   
+-  dns_name = whine_malloc(strlen(daemon->ubus_name) + 5);
+-  sprintf(dns_name, "%s.dns", daemon->ubus_name);
++  if (!dns_name)
++    {
++      if (!(dns_name = whine_malloc(strlen(daemon->ubus_name) + 5)))
++	{
++	  ubus_free(ubus);
++	  return NULL;
++	}
++      sprintf(dns_name, "%s.dns", daemon->ubus_name);
++    }
+ 
+   ubus_object.name = daemon->ubus_name;
+   ubus_dns_object.name = dns_name;
+@@ -175,10 +181,10 @@
+   
+   error_logged = 0;
+ 
+-  if (poll_check(ubus->sock.fd, POLLIN))
++  if (!connection_lost && poll_check(ubus->sock.fd, POLLIN))
+     ubus_handle_event(ubus);
+   
+-  if (poll_check(ubus->sock.fd, POLLHUP | POLLERR))
++  if (connection_lost || poll_check(ubus->sock.fd, POLLHUP | POLLERR))
+     {
+       my_syslog(LOG_INFO, _("Disconnecting from UBus"));
+ 

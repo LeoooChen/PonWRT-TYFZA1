@@ -86,8 +86,16 @@ fn update_led_auth(agent: &mut Agent, request: &Request<'_>) {
     }
 }
 
+unsafe fn write_output(bytes: &[u8], output: *mut u8, capacity: usize) -> i32 {
+    if bytes.len() > capacity { return -28; }
+    std::ptr::copy_nonoverlapping(bytes.as_ptr(), output, bytes.len());
+    bytes.len() as i32
+}
+
 #[no_mangle]
-pub unsafe extern "C" fn tyfza1_omci_broadcast(agent: &Agent, data: *const u8, length: usize, row: *mut u8) -> i32 {
+pub unsafe extern "C" fn tyfza1_omci_broadcast(
+    agent: &Agent, data: *const u8, length: usize, row: *mut u8, capacity: usize,
+) -> i32 {
     let data = slice::from_raw_parts(data, length);
     // The daemon programs the key before dispatch; a cached reply must also skip that write.
     if agent.cache.iter().any(|(key, _)| key == data) { return 0; }
@@ -95,15 +103,14 @@ pub unsafe extern "C" fn tyfza1_omci_broadcast(agent: &Agent, data: *const u8, l
     if agent.mib.enhanced_security_enabled() && request.action == protocol::ACTION_SET
         && request.class_id == schema::CLASS_ENHANCED_SECURITY_CONTROL
         && request.entity_id == 0 && request.attribute_mask == 0x0020 && request.content.len() >= 18 {
-        std::ptr::copy_nonoverlapping(request.content.as_ptr(), row, 18);
-        return 1;
+        return write_output(&request.content[..18], row, capacity).min(1);
     }
     0
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn tyfza1_omci_dispatch(
-    agent: &mut Agent, data: *const u8, length: usize, output: *mut u8, backend_result: i32,
+    agent: &mut Agent, data: *const u8, length: usize, output: *mut u8, capacity: usize, backend_result: i32,
 ) -> i32 {
     let data = slice::from_raw_parts(data, length);
     let request = match Request::parse(data) {
@@ -112,9 +119,7 @@ pub unsafe extern "C" fn tyfza1_omci_dispatch(
     };
     if backend_result < 0 {
         let response = Response::new(&request, 1);
-        let bytes = response.as_bytes();
-        std::ptr::copy_nonoverlapping(bytes.as_ptr(), output, bytes.len());
-        return bytes.len() as i32;
+        return write_output(response.as_bytes(), output, capacity);
     }
     let response = if let Some((_, response)) = agent.cache.iter().find(|(key, _)| key == data) {
         response.clone()
@@ -123,19 +128,27 @@ pub unsafe extern "C" fn tyfza1_omci_dispatch(
             protocol::ACTION_SET | protocol::ACTION_SET_TABLE | protocol::ACTION_MIB_RESET) {
             let mut candidate = agent.mib.clone();
             let response = candidate.dispatch(&request);
+            if response.as_bytes().len() > capacity { return -28; }
             if response.result() == Some(protocol::RESULT_SUCCESS) {
                 if candidate.update_queue_bindings(&request).is_err() || paths_bytes(&candidate).is_err() {
                     let response = Response::new(&request, 1);
-                    let bytes = response.as_bytes();
-                    std::ptr::copy_nonoverlapping(bytes.as_ptr(), output, bytes.len());
-                    return bytes.len() as i32;
+                    return write_output(response.as_bytes(), output, capacity);
                 }
                 agent.mib = candidate;
                 update_led_auth(agent, &request);
             }
             response
-        } else {
+        } else if capacity >= match request.encoding {
+            protocol::Encoding::Baseline => protocol::BASELINE_LEN,
+            protocol::Encoding::Extended => protocol::EXTENDED_MAX_PDU_LEN,
+        } {
             agent.mib.dispatch(&request)
+        } else {
+            let mut candidate = agent.mib.clone();
+            let response = candidate.dispatch(&request);
+            if response.as_bytes().len() > capacity { return -28; }
+            agent.mib = candidate;
+            response
         };
         if request.action == protocol::ACTION_MIB_RESET {
             agent.cache.clear();
@@ -145,14 +158,12 @@ pub unsafe extern "C" fn tyfza1_omci_dispatch(
         agent.cache.push_back((data.to_vec(), response.clone()));
         response
     };
-    let bytes = response.as_bytes();
-    std::ptr::copy_nonoverlapping(bytes.as_ptr(), output, bytes.len());
-    bytes.len() as i32
+    write_output(response.as_bytes(), output, capacity)
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn tyfza1_omci_dispatch_apply(
-    agent: &mut Agent, data: *const u8, length: usize, output: *mut u8, backend_result: &mut i32,
+    agent: &mut Agent, data: *const u8, length: usize, output: *mut u8, capacity: usize, backend_result: &mut i32,
     apply: unsafe extern "C" fn(*mut std::ffi::c_void, *const u8, usize) -> i32,
     context: *mut std::ffi::c_void,
 ) -> i32 {
@@ -164,10 +175,11 @@ pub unsafe extern "C" fn tyfza1_omci_dispatch_apply(
     if *backend_result < 0 || agent.cache.iter().any(|(key, _)| key == frame)
         || !matches!(request.action, protocol::ACTION_CREATE | protocol::ACTION_DELETE |
             protocol::ACTION_SET | protocol::ACTION_SET_TABLE | protocol::ACTION_MIB_RESET) {
-        return tyfza1_omci_dispatch(agent, data, length, output, *backend_result);
+        return tyfza1_omci_dispatch(agent, data, length, output, capacity, *backend_result);
     }
     let mut candidate = agent.mib.clone();
     let response = candidate.dispatch(&request);
+    if response.as_bytes().len() > capacity { return -28; }
     if response.result() == Some(protocol::RESULT_SUCCESS) {
         *backend_result = match candidate.update_queue_bindings(&request).and_then(|_| paths_bytes(&candidate)) {
             Ok(paths) => apply(context, paths.as_ptr(), paths.len()),
@@ -175,9 +187,7 @@ pub unsafe extern "C" fn tyfza1_omci_dispatch_apply(
         };
         if *backend_result < 0 {
             let response = Response::new(&request, 1);
-            let bytes = response.as_bytes();
-            std::ptr::copy_nonoverlapping(bytes.as_ptr(), output, bytes.len());
-            return bytes.len() as i32;
+            return write_output(response.as_bytes(), output, capacity);
         }
         // Commit the MIB, reply cache and notifications only after hardware accepts it.
         agent.mib = candidate;
@@ -190,15 +200,14 @@ pub unsafe extern "C" fn tyfza1_omci_dispatch_apply(
     }
     if agent.cache.len() == 32 { agent.cache.pop_front(); }
     agent.cache.push_back((frame.to_vec(), response.clone()));
-    let bytes = response.as_bytes();
-    std::ptr::copy_nonoverlapping(bytes.as_ptr(), output, bytes.len());
-    bytes.len() as i32
+    write_output(response.as_bytes(), output, capacity)
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn tyfza1_omci_session_key(agent: &mut Agent, output: *mut u8) -> i32 {
+pub unsafe extern "C" fn tyfza1_omci_session_key(agent: &mut Agent, output: *mut u8, capacity: usize) -> i32 {
+    if capacity < 16 { return -28; }
     match agent.mib.take_pending_master_session_key() {
-        Some(key) => { std::ptr::copy_nonoverlapping(key.as_ptr(), output, 16); 1 }
+        Some(key) => write_output(&key, output, capacity).min(1),
         None => 0,
     }
 }
@@ -209,7 +218,8 @@ pub extern "C" fn tyfza1_omci_key_complete(agent: &mut Agent, installed: bool) {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn tyfza1_omci_notification(agent: &mut Agent, output: *mut u8) -> i32 {
+pub unsafe extern "C" fn tyfza1_omci_notification(agent: &mut Agent, output: *mut u8, capacity: usize) -> i32 {
+    if capacity < protocol::BASELINE_LEN { return -28; }
     for change in agent.mib.take_attribute_value_changes() {
         if let Ok(response) = Response::attribute_value_change(0, change.class_id,
             change.entity_id, change.attribute_mask, &change.value) {
@@ -217,22 +227,18 @@ pub unsafe extern "C" fn tyfza1_omci_notification(agent: &mut Agent, output: *mu
         }
     }
     match agent.notifications.pop_front() {
-        Some(bytes) => {
-            std::ptr::copy_nonoverlapping(bytes.as_ptr(), output, bytes.len());
-            bytes.len() as i32
-        }
+        Some(bytes) => write_output(&bytes, output, capacity),
         None => 0,
     }
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn tyfza1_omci_paths(agent: &Agent, output: *mut u8) -> i32 {
+pub unsafe extern "C" fn tyfza1_omci_paths(agent: &Agent, output: *mut u8, capacity: usize) -> i32 {
     let bytes = match paths_bytes(&agent.mib) {
         Ok(bytes) => bytes,
         Err(error) => return error,
     };
-    std::ptr::copy_nonoverlapping(bytes.as_ptr(), output, bytes.len());
-    bytes.len() as i32
+    write_output(&bytes, output, capacity)
 }
 
 fn paths_bytes(mib: &Mib) -> Result<Vec<u8>, i32> {

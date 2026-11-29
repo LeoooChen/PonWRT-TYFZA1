@@ -75,10 +75,10 @@ int main(void){
  struct omci_agent *agent=tyfza1_omci_new(&identity);
  uint8_t request[44]={0,1,0x48,10,0xff,0xfa,0,0,0x10,0,1},reply[64];request[43]=0x28;
  int error=0;apply_error=-EIO;
- assert(tyfza1_omci_dispatch_apply(agent,request,44,reply,&error,apply,NULL)==44&&reply[8]==1);
+ assert(tyfza1_omci_dispatch_apply(agent,request,44,reply,sizeof(reply),&error,apply,NULL)==44&&reply[8]==1);
  assert(!tyfza1_omci_led_auth(agent));
  error=apply_error=0;
- assert(tyfza1_omci_dispatch_apply(agent,request,44,reply,&error,apply,NULL)==44&&!reply[8]);
+ assert(tyfza1_omci_dispatch_apply(agent,request,44,reply,sizeof(reply),&error,apply,NULL)==44&&!reply[8]);
  assert(tyfza1_omci_led_auth(agent)==1);
  tyfza1_omci_epoch(agent);assert(!tyfza1_omci_led_auth(agent));tyfza1_omci_free(agent);
  puts("LED override/restore, original radio register vectors, committed OMCI auth and epoch reset passed");
@@ -93,6 +93,10 @@ const cases=[
  {state:'O5',auth:2,want:0}, {state:'O5',auth:1,stale:true,want:250},
  {state:'O5',auth:1,disabled:true,want:0},
  {epon:true,registered:1,want:250}, {epon:true,registered:1,stable:true,want:1},
+ {epon:true,registered:2,stable:true,rejected0:true,want:1},
+ {epon:true,registered:3,stable:true,rejected0:true,want:250},
+ {epon:true,registered:2,stable:true,stale:true,want:250},
+ {epon:true,registered:1,stable:true,auth_state:'waiting',want:1},
  {epon:true,registered:0,want:0}, {state:'O5',auth:1,old_session:true,want:250}
 ];
 function readfile(path){
@@ -105,13 +109,14 @@ function readfile(path){
  if(path=='/sys/class/leds/LED_WLAN_5G/max_brightness')return '1\n';
  if(path=='/proc/uptime')return '10.00 0';
  if(path=='/proc/123/stat')return '123 (pon-omci) S '+join(' ',[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,999]);
- if(path=='/var/run/pon-oam/llid-0.json')return sprintf('%J',{
-  pid:123,process_start:'999',updated_ms:10000,registered:!!c.registered,discovery_stable:!!c.stable});
+ if(index(path,'/var/run/pon-oam/llid-')==0)return sprintf('%J',{
+  pid:123,process_start:'999',updated_ms:c.stale?100:10000,registered:true,discovery_stable:!!c.stable,
+  auth_state:c.rejected0&&index(path,'llid-0')>=0?'rejected':(c.auth_state??(c.stable?'accepted':'waiting'))});
  if(path=='/var/run/pon-omci')return 'pid=123 process_start=999 updated_ms='+(c.stale?100:10000)+
   ' session='+(c.old_session?1:2)+' auth='+c.auth;
  if(path=='/sys/bus/platform/devices/4f5500000.pon/led_state')
   return 'mode='+(c.epon?'epon-d10g':'xgpon')+' enabled='+(c.disabled?0:1)+
-   ' los=0 session=2 registered='+c.registered+' state='+(c.state=='O6'?4:3);
+   ' los=0 session=2 registered_mask='+c.registered+' state='+(c.state=='O6'?4:3);
  die('unexpected read '+path);
 }
 function writefile(path,text){

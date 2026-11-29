@@ -41,16 +41,18 @@ static int __init rtl_per_irq_init(struct device_node *node,
 	void __iomem *base;
 	int irq, ret;
 
-	irq = irq_of_parse_and_map(node, 0);
-	if (!irq)
-		return -EINVAL;
 	ret = of_address_to_resource(node, 0, &res);
 	if (ret)
 		return ret;
 	if (resource_size(&res) < 8)
 		return -EINVAL;
-	if (!request_mem_region(res.start, resource_size(&res), node->full_name))
-		return -EBUSY;
+	irq = irq_of_parse_and_map(node, 0);
+	if (!irq)
+		return -EINVAL;
+	if (!request_mem_region(res.start, resource_size(&res), node->full_name)) {
+		ret = -EBUSY;
+		goto dispose_irq;
+	}
 	base = ioremap(res.start, resource_size(&res));
 	if (!base) {
 		ret = -ENOMEM;
@@ -85,6 +87,8 @@ unmap:
 	iounmap(base);
 release:
 	release_mem_region(res.start, resource_size(&res));
+dispose_irq:
+	irq_dispose_mapping(irq);
 	return ret;
 }
 IRQCHIP_DECLARE(rtl9617c_per, "realtek,rtl9617c-per-ictl", rtl_per_irq_init);

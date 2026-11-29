@@ -1,0 +1,37 @@
+Subject: [PATCH] dnsmasq: fix hosts directory reload memory leaks
+
+--- a/package/network/services/dnsmasq/Makefile
++++ b/package/network/services/dnsmasq/Makefile
+@@ -10,7 +10,7 @@ include $(TOPDIR)/rules.mk
+ PKG_NAME:=dnsmasq
+ PKG_UPSTREAM_VERSION:=2.93
+ PKG_VERSION:=$(subst test,~~test,$(subst rc,~rc,$(PKG_UPSTREAM_VERSION)))
+-PKG_RELEASE:=3
++PKG_RELEASE:=4
+ 
+ PKG_SOURCE:=$(PKG_NAME)-$(PKG_UPSTREAM_VERSION).tar.xz
+ PKG_SOURCE_URL:=https://thekelleys.org.uk/dnsmasq/
+--- /dev/null
++++ b/package/network/services/dnsmasq/patches/210-free-scandir-entries.patch
+@@ -0,0 +1,21 @@
++Subject: [PATCH] dnsmasq: release directory scan results on hosts reload
++
++expand_filelist() runs on each SIGHUP for OpenWrt's default addn-hosts
++directory. Free every scandir entry, including when allocating a new
++hostsfile fails. Only free the namelist after a successful scan: scandir
++leaves that output undefined on failure.
++
++--- a/src/option.c
+++++ b/src/option.c
++@@ -5837,8 +5837,10 @@
++ 		      ah1->flags |= AH_INACTIVE; 
++ 		    
++ 		  }
+++		for (n = 0; n < entcnt; n++)
+++		  free(namelist[n]);
+++		free(namelist);
++ 	      }
++-	    free(namelist);
++ 	  }
++       }
++   

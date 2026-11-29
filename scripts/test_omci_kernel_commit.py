@@ -45,7 +45,7 @@ static int apply(void *context,const unsigned char *paths,size_t length){
 }
 static unsigned int dispatch(struct omci_agent *agent,int *error){
  memset(reply,0xa5,sizeof(reply));
- assert(tyfza1_omci_dispatch_apply(agent,frame,sizeof(frame),reply,error,apply,NULL)==44);
+ assert(tyfza1_omci_dispatch_apply(agent,frame,sizeof(frame),reply,sizeof(reply),error,apply,NULL)==44);
  return reply[8];
 }
 static unsigned int request(struct omci_agent *agent,unsigned int action,unsigned int cls,
@@ -106,7 +106,7 @@ int main(void){
   assert(!rtl_itu_path_flow(&pon.itu_paths->paths,41));
   assert(!rtl_itu_path_downstream(&pon.itu_paths->paths,41,255));
  }
- assert(tyfza1_omci_paths(agent,paths)==12+3*RTL_ITU_PATH_WIRE_BYTES);
+ assert(tyfza1_omci_paths(agent,paths,sizeof(paths))==12+3*RTL_ITU_PATH_WIRE_BYTES);
  filter(agent,0);
  assert(rtl_itu_path_flow(&pon.itu_paths->paths,46)->gem_id==4000);
  assert(!rtl_itu_path_flow(&pon.itu_paths->paths,41));
@@ -125,7 +125,7 @@ int main(void){
  }
  assert(!rtl_itu_path_flow(&pon.itu_paths->paths,50));
  /* Relaxing classifier overlap must not relax T-CONT hardware consistency. */
- int length=tyfza1_omci_paths(agent,paths);assert(length>12);
+ int length=tyfza1_omci_paths(agent,paths,sizeof(paths));assert(length>12);
  struct rtl_itu_path_state *consistent=pon.itu_paths;
  paths[12+RTL_ITU_PATH_WIRE_BYTES]^=1;
  assert(rtl_pon_itu_paths_write(&pon,(const char*)paths,length,pon.itu_line_epoch)==-EINVAL);

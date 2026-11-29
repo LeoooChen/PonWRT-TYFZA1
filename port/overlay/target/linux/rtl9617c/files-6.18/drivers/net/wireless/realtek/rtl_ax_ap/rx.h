@@ -31,6 +31,7 @@ void rtl_ax_rx_uplink_enable(struct rtl_ax_rx *rx, unsigned int macid);
 void rtl_ax_rx_uplink_disable(struct rtl_ax_rx *rx, unsigned int macid);
 void rtl_ax_rx_uplink_retire(struct rtl_ax_rx *rx, unsigned int macid);
 void rtl_ax_rx_open(struct rtl_ax_rx *rx);
+void rtl_ax_rx_physts_reset(struct rtl_ax_rx *rx, unsigned int macid);
 void rtl_ax_rx_close(struct rtl_ax_rx *rx);
 void rtl_ax_rx_dfs_epoch(struct rtl_ax_rx *rx);
 void rtl_ax_rx_log_stall(struct rtl_ax_rx *rx);

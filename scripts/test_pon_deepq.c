@@ -50,6 +50,13 @@ static int indirect(void *context, unsigned int reg, unsigned int value)
 	return 0;
 }
 
+static void claim_pool(unsigned char *used, unsigned int first, unsigned int count)
+{
+	assert(first < RTL_QM_MAX_BIDS && count <= RTL_QM_MAX_BIDS - first);
+	for (unsigned int bid = first; bid < first + count; bid++)
+		assert(!used[bid]++);
+}
+
 int main(void)
 {
 	struct model m = {};
@@ -66,19 +73,25 @@ int main(void)
 	assert(read_reg(&m, 0x68f8) == 0xa5a5000a && !(read_reg(&m, 0x68b0) & 0xc8000000U));
 	assert(read_reg(&m, 0x610c) == 0xffff0000U); /* no premature dequeue */
 	assert(read_reg(&m, 0x612c) == 0x21);
-	unsigned int bid_used[1536] = {};
-	for (unsigned int i = 0; i < 512; i++) bid_used[i] = 1;
-	for (unsigned int pool = 0; pool < 2; pool++) {
+	unsigned char bid_used[RTL_QM_MAX_BIDS] = {};
+	for (unsigned int pool = 0; pool < RTL_QM_CPU_POOLS; pool++)
+		claim_pool(bid_used, pool * RTL_QM_BUFFERS_PER_EQ, RTL_QM_BUFFERS_PER_EQ);
+	for (unsigned int pool = 0; pool < RTL_DQ_POOLS; pool++) {
 		unsigned int cfg = 0x61e8 + (pool + 1) * 20;
 		unsigned int address = read_reg(&m, cfg) & ~127U;
 		unsigned int count = (read_reg(&m, cfg + 4) >> 16) & 0x3fff;
 		unsigned int first = read_reg(&m, cfg + 4) & 0x3fff;
-		assert(address == 0x12000000 + pool * 1048576);
-		assert(count == 512 && first == 512 + pool * 512);
+		assert(address == 0x12000000 + pool * RTL_DQ_BUFFERS * RTL_DQ_BUFFER_BYTES);
+		assert(count == RTL_DQ_BUFFERS);
 		assert(read_reg(&m, cfg + 8) == 5 && read_reg(&m, cfg + 12) == 0x61008060);
 		assert(read_reg(&m, cfg + 16) == 2);
-		for (unsigned int i = first; i < first + count; i++) assert(!bid_used[i]++);
+		claim_pool(bid_used, first, count);
 	}
+	for (unsigned int pool = 0; pool < RTL_QM_PE_POOLS; pool++)
+		claim_pool(bid_used, RTL9617C_WIFI_BID_START + pool * RTL9617C_WIFI_BUFFERS,
+			   RTL9617C_WIFI_BUFFERS);
+	for (unsigned int bid = 0; bid < RTL_QM_MAX_BIDS; bid++)
+		assert(bid_used[bid] == (bid < RTL9617C_WIFI_BID_END));
 	for (unsigned int i = 0; i < 10; i++)
 		assert(m.registers[(0x61e8 + 4 * 20) / 4 + i] == cpu_before[i] && cpu_pool[i] == cpu_before[i]);
 	for (unsigned int port = 16; port < 32; port++) {
@@ -104,6 +117,6 @@ int main(void)
 		memset(&m, 0, sizeof(m));m.fail_at=fail;
 		assert(rtl_pon_queue_backpressure(&io) == -1);
 	}
-	puts("Native PON DQ: disjoint CPU/WAN/shared ownership, 16 ports/128 VOQs, credits and all 256 PUC BP mappings passed");
+	puts("Native PON DQ: disjoint CPU/WAN/Wi-Fi ownership, 16 ports/128 VOQs, credits and all 256 PUC BP mappings passed");
 	return 0;
 }

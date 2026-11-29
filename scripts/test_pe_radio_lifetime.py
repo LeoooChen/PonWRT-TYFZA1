@@ -84,7 +84,7 @@ int main(void){
  put(memory+0x20000,0x06000000);put(memory+0x20004,BIT(15)|(7<<8)|(42<<17));
  put(memory+0x20008,0);put(memory+0x2000c,0);
  tx.ni_rpq_producer=4095;
- rtl_ax_tx_pe_complete(&tx,256,0);
+ rtl_ax_tx_pe_complete(&tx,RTL_AX_NI_ID_BASE,0);
  assert(tx.ni_rpq_producer==0 && get_unaligned_le32(memory+0x20b4)==0);
  assert(get_unaligned_le32(memory+0x30000+4095*4)==0);
  assert(get_unaligned_le32(memory+0x20004)&BIT(31));

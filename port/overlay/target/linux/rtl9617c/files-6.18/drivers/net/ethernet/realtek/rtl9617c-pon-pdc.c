@@ -19,33 +19,44 @@ static int rtl_pdc_access(struct rtl9617c_pon *pon, unsigned int index, bool wri
 	return readl_poll_timeout(pon->mac + PDC_ACCESS, status, !(status & BIT(31)), 1, 100000);
 }
 
-int rtl_pon_pdc_refresh(struct rtl9617c_pon *pon)
+static int rtl_pdc_epon_refresh(struct rtl9617c_pon *pon, bool force)
 {
 	unsigned int index, bank;
 	int ret;
 
 	lockdep_assert_held(&pon->lock);
-	if (!pon->pdc_configured || !rtl_pon_mode_is_epon(pon->mode))
-		return 0;
+	if (pon->pdc_error) {
+		if (readl(pon->mac + PDC_ACCESS) & BIT(31))
+			return pon->pdc_error;
+		/* A timed-out bank can disagree with the cached LLID. */
+		force = true;
+	}
 	for (index = 0; index < 64; index++) {
 		u32 source = rtl_pon_data_source(index, readl(pon->mac + 0x64 + index * 4));
 
-		if (pon->pdc_source[index] == source)
+		if (!force && pon->pdc_source[index] == source)
 			continue;
 		for (bank = 0; bank < 2; bank++) {
-			writel((pon->fe_enabled?24:16) << 3 | (7 << 9) |
-			       (pon->fe_enabled?0:BIT(15)), pon->mac + PDC_DATA0);
+			writel((pon->pdc_to_fe ? 24 : 16) << 3 | (7 << 9) |
+			       (pon->pdc_to_fe ? 0 : BIT(15)), pon->mac + PDC_DATA0);
 			writel((source - 32) << 4, pon->mac + PDC_DATA1);
 			ret = rtl_pdc_access(pon, index | (bank << 7), true);
 			if (ret) {
 				pon->pdc_error = ret;
-				pon->pdc_configured = false;
 				return ret;
 			}
 		}
 		pon->pdc_source[index] = source;
 	}
+	pon->pdc_error = 0;
 	return 0;
+}
+
+int rtl_pon_pdc_refresh(struct rtl9617c_pon *pon)
+{
+	if (!pon->pdc_configured || !rtl_pon_mode_is_epon(pon->mode))
+		return 0;
+	return rtl_pdc_epon_refresh(pon, false);
 }
 
 static int rtl_pdc_itu_configure(struct rtl9617c_pon *pon)
@@ -90,6 +101,7 @@ int rtl_pon_pdc_configure_locked(struct rtl9617c_pon *pon)
 		goto unlock;
 	}
 	/* CRC stays on the wire only; PDC inserts its original 16-byte control header. */
+	pon->pdc_to_fe = false;
 	rtl_pon_update(pon->mac + PDC_CTRL, GENMASK(2, 0) | GENMASK(25, 16), 7);
 	for (index = 0; index < 256; index++) {
 		unsigned int entry = index & 63;
@@ -121,7 +133,7 @@ unlock:
 
 int rtl_pon_fe_configure_locked(struct rtl9617c_pon *pon,bool enable)
 {
- unsigned int entry,bank;
+ unsigned int entry;
  int ret=0;
 
  lockdep_assert_held(&pon->control_lock);
@@ -137,14 +149,12 @@ int rtl_pon_fe_configure_locked(struct rtl9617c_pon *pon,bool enable)
   pon->fe_enabled=true;
  }
  /* OAM/control maps retain CPU16 and their original header container. */
- if(pon->pdc_configured && rtl_pon_mode_is_epon(pon->mode))
-  for(entry=0;entry<64;entry++)
-   for(bank=0;bank<2;bank++) {
-    writel(((enable?24:16)<<3)|(7<<9)|(enable?0:BIT(15)),pon->mac+PDC_DATA0);
-    writel((pon->pdc_source[entry]-32)<<4,pon->mac+PDC_DATA1);
-    ret=rtl_pdc_access(pon,entry|(bank<<7),true);
-    if(ret)goto unlock;
-   }
+ if(pon->pdc_configured && rtl_pon_mode_is_epon(pon->mode)) {
+  pon->pdc_to_fe=enable;
+  ret=rtl_pdc_epon_refresh(pon,true);
+  rtl_pon_oam_carrier(pon);
+  if(ret)goto unlock;
+ }
  if(pon->pdc_configured && !rtl_pon_mode_is_epon(pon->mode))
   for(entry=8;entry<256;entry++) {
    u32 data;

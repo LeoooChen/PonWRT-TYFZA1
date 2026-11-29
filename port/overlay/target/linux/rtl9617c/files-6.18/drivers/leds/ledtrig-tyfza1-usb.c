@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-only
-/* OEM usbdev_trig_timer: root ports 1-1/2-1, 50 ms activity phases. */
+/* OEM usbdev_trig_timer: onboard root port, 50 ms activity phases. */
 #include <linux/leds.h>
 #include <linux/module.h>
+#include <linux/of.h>
 #include <linux/slab.h>
 #include <linux/usb.h>
 #include <linux/workqueue.h>
@@ -18,18 +19,20 @@ struct tyfza1_usb_led {
 	bool on;
 };
 
+static bool tyfza1_usb_controller(const struct device *dev)
+{
+	return dev && of_alias_get_id(dev->of_node, "tyfza1-usb") == 0;
+}
+
 static int tyfza1_usb_sample(struct usb_device *usb, void *context)
 {
 	struct tyfza1_usb_sample *sample = context;
-	const char *name = dev_name(&usb->dev);
 	unsigned int port;
 
-	if (!strcmp(name, "1-1"))
-		port = 0;
-	else if (!strcmp(name, "2-1"))
-		port = 1;
-	else
+	if (!usb->parent || usb->parent->parent || usb->portnum != 1 ||
+	    !(tyfza1_usb_controller(usb->bus->sysdev) || tyfza1_usb_controller(usb->bus->controller)))
 		return 0;
+	port = usb->parent->speed >= USB_SPEED_SUPER ? 1 : 0;
 	sample->present |= BIT(port);
 	sample->urbs[port] = atomic_read(&usb->urbnum);
 	return 0;

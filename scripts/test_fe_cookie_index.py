@@ -62,11 +62,13 @@ struct flow_cls_offload {struct {unsigned int chain_index;}common;
  unsigned long cookie;unsigned int command;};
 enum tc_setup_type {TC_SETUP_CLSFLOWER};
 enum {FLOW_CLS_REPLACE,FLOW_CLS_DESTROY,FLOW_CLS_STATS};
-static bool fail_delete;
+static unsigned int delete_attempts;
+static struct rtl_fe_flow *failed;
 static void mutex_lock(unsigned int *v){assert(!*v);*v=1;}
 static void mutex_unlock(unsigned int *v){assert(*v);*v=0;}
 static int fe_delete(struct rtl_fe *fe,struct rtl_fe_flow *f){
- if(fail_delete)return -ETIMEDOUT;
+ delete_attempts++;
+ if(f==failed)return -ETIMEDOUT;
  rb_erase(&f->cookie_node,&fe->cookies);list_del_init(&f->retry);
  list_del_init(&f->list);deleted++;return 0;
 }
@@ -98,11 +100,21 @@ int main(void){
  struct flow_cls_offload c={.cookie=f[count-1].cookie,.command=FLOW_CLS_DESTROY};
  assert(fe_block_callback(TC_SETUP_CLSFLOWER,&c,&other)==-ENOENT);
  /* One failed deletion remains indexed and queued exactly once. */
- f[17].deleting=true;list_add_tail(&f[17].retry,&fe.retries);fail_delete=true;
- assert(fe_block_callback(TC_SETUP_CLSFLOWER,&c,&port)==-ETIMEDOUT);
+ f[17].deleting=true;list_add_tail(&f[17].retry,&fe.retries);failed=&f[17];
+ c.command=FLOW_CLS_STATS;
+ for(unsigned int i=0;i<1024;i++)assert(!fe_block_callback(TC_SETUP_CLSFLOWER,&c,&port));
+ assert(!delete_attempts);
+ c.command=FLOW_CLS_REPLACE;assert(fe_block_callback(TC_SETUP_CLSFLOWER,&c,&port)==-EAGAIN);
+ c.command=FLOW_CLS_DESTROY;assert(!fe_block_callback(TC_SETUP_CLSFLOWER,&c,&port));
+ assert(delete_attempts==1 && !fe_flow(&fe,c.cookie));
  assert(fe_flow(&fe,f[17].cookie)==&f[17]);assert(fe.retries.next==&f[17].retry);
- fail_delete=false;assert(!fe_block_callback(TC_SETUP_CLSFLOWER,&c,&port));
+ struct flow_cls_offload pending={.cookie=f[17].cookie,.command=FLOW_CLS_STATS};
+ assert(fe_block_callback(TC_SETUP_CLSFLOWER,&pending,&port)==-ENOENT);
+ pending.command=FLOW_CLS_DESTROY;assert(fe_block_callback(TC_SETUP_CLSFLOWER,&pending,&port)==-EAGAIN);
+ assert(delete_attempts==1);
+ failed=NULL;assert(!fe_delete(&fe,&f[17]));
  assert(deleted==2 && list_empty(&fe.retries));assert(!fe_flow(&fe,c.cookie));
+ c.command=FLOW_CLS_REPLACE;assert(!fe_block_callback(TC_SETUP_CLSFLOWER,&c,&port));
  /* Reuse the deleted cookie, then rekey exactly as the bridge learner does. */
  f[count-1].installed=true;list_add_tail(&f[count-1].list,&fe.flows);
  fe_index_flow(&fe,&f[count-1]);assert(fe_flow(&fe,c.cookie)==&f[count-1]);
@@ -124,7 +136,8 @@ int main(void){
  list_add_tail(&f[3].retry,&fe.retries);list_add_tail(&f[5].retry,&fe.retries);
  c.cookie=f[9].cookie;c.command=FLOW_CLS_STATS;
  assert(!fe_block_callback(TC_SETUP_CLSFLOWER,&c,&port));
- assert(list_empty(&fe.retries)&&!fe_flow(&fe,f[3].cookie)&&!fe_flow(&fe,f[5].cookie));
+ assert(fe_flow(&fe,f[3].cookie)==&f[3]&&fe_flow(&fe,f[5].cookie)==&f[5]);
+ assert(!fe_delete(&fe,&f[3])&&!fe_delete(&fe,&f[5])&&list_empty(&fe.retries));
  for(unsigned int i=0;i<count;i++)if(i!=17&&i!=3&&i!=5)fe_delete(&fe,&f[i]);
  assert(RB_EMPTY_ROOT(&fe.cookies)&&list_empty(&fe.flows));free(f);
  puts("FE indexed lookup, zero/high/reused cookies, bridge rekey, wrong-port destroy and retry passed");

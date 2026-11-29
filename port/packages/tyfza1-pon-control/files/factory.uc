@@ -33,8 +33,15 @@ function save(path, data) {
 		die('Cannot write factory runtime: ' + path);
 }
 
-function hexbytes(text) {
-	return join('', map(split(text, ','), value => chr(int(value, 16))));
+function array_bytes(key, count) {
+	const tokens = split(field(hs, key), ',');
+	if (length(tokens) != count) die('Invalid calibration byte count: ' + key);
+	let bytes = '';
+	for (let token in tokens) {
+		if (!match(token, /^(0[xX])?[0-9a-fA-F]{1,2}$/)) die('Invalid calibration byte: ' + key);
+		bytes += chr(int(token, 16));
+	}
+	return bytes;
 }
 
 function mac(text) {
@@ -59,21 +66,26 @@ function import_radio(radio) {
 		data += chr(int(field(hs, key)));
 	for (let path in ['A', 'B']) data += chr(int(field(hs, 'HW_THERMAL_' + path + '_WLAN' + radio[1])));
 	data += chr(int(field(hs, 'HW_XCAP_WLAN' + radio[1] + '_AX')));
-	for (let band in ['2G_CCK', '2G_BW40_1S', '5G_BW40_1S'])
-		for (let path in ['A', 'B']) data += hexbytes(field(hs, 'HW_' + band + '_TSSI_' + path));
+	for (let band in [['2G_CCK', 6], ['2G_BW40_1S', 5], ['5G_BW40_1S', 14]])
+		for (let path in ['A', 'B']) data += array_bytes('HW_' + band[0] + '_TSSI_' + path, band[1]);
 	// Stock setup_mac_addr: ELAN base +1 for wlan1 (2G), +2 for wlan0 (5G).
 	// Use full-address addition so the last octet carries instead of wrapping.
 	const base = replace(mac(field(hs, 'ELAN_MAC_ADDR')), /:/g, '');
 	const address = mac(sprintf('%012x', int(base, 16) + 2 - radio[1]));
-	data += hexbytes(replace(address, /:/g, ','));
+	for (let octet in split(address, ':')) data += chr(int(octet, 16));
+	let slope;
 	for (let kind in ['GAIN', 'CW']) {
-		for (let path in ['A', 'B']) data += hexbytes(field(hs, 'HW_2G_CCK_TSSI_' + kind + '_DIFF_' + path));
+		for (let path in ['A', 'B']) data += array_bytes('HW_2G_CCK_TSSI_' + kind + '_DIFF_' + path, 6);
 		for (let path in ['A', 'B'])
-			for (let band in ['2G', '5G']) data += hexbytes(field(hs, 'HW_' + band + '_TSSI_' + kind + '_DIFF_' + path));
+			for (let band in [['2G', 5], ['5G', 14]]) {
+				const bytes = array_bytes('HW_' + band[0] + '_TSSI_' + kind + '_DIFF_' + path, band[1]);
+				data += bytes;
+				if (kind == 'CW' && path == 'A' && band[0] == '5G')
+					slope = ord(bytes, band[1] - 1);
+			}
 	}
 	// The stock flash API has no BW20/80/160 entries: B retains A's last CW byte.
-	const slope = split(field(hs, 'HW_5G_TSSI_CW_DIFF_A'), ',');
-	for (let seed in [0, int(slope[length(slope) - 1], 16)])
+	for (let seed in [0, slope])
 		for (let width = 0; width < 4; width++)
 			for (let i = 0; i < 14; i++) data += chr(width == 1 ? 0 : seed);
 	save('tmp/tyfza1-factory/tyfza1/' + radio[0] + '/flash-calibration.bin', data);

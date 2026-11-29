@@ -32,12 +32,13 @@ fixture = r'''
 #include <string.h>
 #include "pon-omci.h"
 struct pon_config {void *context;};
-static const char *version,*disabled;
+static const char *version,*disabled,*loid;
 static int pon_config_load(struct pon_config *c,const char *path){return 0;}
 static void uci_free_context(void *c){}
 static const char *pon_config_option(struct pon_config *c,const char *name){
  if(!strcmp(name,"omcc_version"))return version;
  if(!strcmp(name,"disable_enhanced_security"))return disabled;
+ if(!strcmp(name,"loid"))return loid;
  return NULL;
 }
 static void get_version(struct omci_agent *agent,unsigned int expected,unsigned int extended){
@@ -46,7 +47,7 @@ static void get_version(struct omci_agent *agent,unsigned int expected,unsigned 
  frame[3]=extended?11:10;
  if(extended)frame[9]=2;else frame[43]=0x28;
  frame[offset]=0x40;
- int bytes=tyfza1_omci_dispatch(agent,frame,length,reply,0);
+ int bytes=tyfza1_omci_dispatch(agent,frame,length,reply,sizeof(reply),0);
  assert(bytes>0 && !reply[offset] && reply[offset+(extended?7:3)]==expected);
 }
 int main(void){
@@ -68,12 +69,12 @@ int main(void){
    frame[offset+1]=0x20;frame[offset+3]=0x40;
    memset(frame+offset+4,0x55,16);
    memset(row,0xa5,sizeof(row));
-   assert(tyfza1_omci_broadcast(a,frame,length,row)==(f!=3));
-   assert(tyfza1_omci_dispatch(a,frame,length,reply,0)>0);
+   assert(tyfza1_omci_broadcast(a,frame,length,row,sizeof(row))==(f!=3));
+   assert(tyfza1_omci_dispatch(a,frame,length,reply,sizeof(reply),0)>0);
    assert(reply[offset]==(f==3?4:0));
    if(f==3)for(unsigned int i=0;i<18;i++)assert(row[i]==0xa5);
    tyfza1_omci_epoch(a);frame[1]++;get_version(a,id.omcc_version,ext);
-   assert(tyfza1_omci_broadcast(a,frame,length,row)==(f!=3));
+   assert(tyfza1_omci_broadcast(a,frame,length,row,sizeof(row))==(f!=3));
    tyfza1_omci_free(a);
   }
  }
@@ -84,6 +85,15 @@ int main(void){
  for(unsigned int i=0;i<6;i++){version=invalid[i];assert(load_identity(&zero)==-EINVAL);}
  version=NULL;
  for(unsigned int i=0;i<6;i++){disabled=invalid[i];assert(load_identity(&zero)==-EINVAL);}
+ disabled=NULL;
+ char identity_text[sizeof(zero.loid)+2];
+ memset(identity_text,'x',sizeof(identity_text));
+ identity_text[sizeof(zero.loid)]=0;loid=identity_text;
+ assert(load_identity(&zero)==0 && !memcmp(zero.loid,identity_text,sizeof(zero.loid)));
+ memset(zero.loid,0xa5,sizeof(zero.loid));
+ identity_text[sizeof(zero.loid)]='x';identity_text[sizeof(identity_text)-1]=0;
+ assert(load_identity(&zero)==-E2BIG);
+ for(size_t index=0;index<sizeof(zero.loid);index++)assert(zero.loid[index]==0xa5);
  puts("OMCI compatibility: defaults, independent switches, C/Rust layout, baseline/extended replies, epoch and disabled key writes passed");
 }
 '''
@@ -95,7 +105,9 @@ with tempfile.TemporaryDirectory(prefix='omci-compatibility-') as directory:
     code += fixture[fixture.index('static void get_version'):]
     (work / 'test.c').write_text(code)
     subprocess.run(['cc', '-O1', '-g', '-Wall', '-Wextra', '-Werror', '-Wno-unused-parameter',
-                    '-fsanitize=address,undefined', '-I' + str(source), str(work / 'test.c'),
+                    '-fsanitize=address,undefined',
+                    '-DPON_FIRMWARE_VERSION=' + json.dumps((root / 'VERSION').read_text().strip()),
+                    '-I' + str(source), str(work / 'test.c'),
                     str(args.library.resolve()), '-lpthread', '-lm', '-ldl', '-o', str(work / 'test')], check=True)
     subprocess.run([str(work / 'test')], check=True)
 
