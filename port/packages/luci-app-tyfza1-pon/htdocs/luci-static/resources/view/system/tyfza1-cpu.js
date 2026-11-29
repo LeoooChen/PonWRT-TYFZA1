@@ -102,13 +102,13 @@ return view.extend({
 		var m = new form.Map('system');
 		m.readonly = !L.hasViewPermission();
 		var s = m.section(form.NamedSection, 'cpu', 'cpu', 'CPU 运行频率设置',
-			'四个 Cortex-A55 核心共享同一时钟源，默认 1200 MHz。切换频率不影响 PE / NI / PCIe 独立时钟域，保存并应用及重启后持续生效。'), o;
+			'四个 Cortex-A55 核心共享同一时钟源，默认 1000 MHz。切换频率不影响 PE / NI / PCIe 独立时钟域，保存并应用及重启后持续生效。'), o;
 		s.addremove = false;
 		o = s.option(form.ListValue, 'frequency', '目标运行频率');
 		o.rmempty = false;
 		o.description = '仅调节 CPU 分频与 CPLL 系数，不作无板级依据的调压写入。应用后驱动自动校验硬件读回。';
 		(cpu.available_khz || []).forEach(function(khz) {
-			o.value(String(khz), frequency(khz) + (khz === 1200000 ? '（默认）' : ''));
+			o.value(String(khz), frequency(khz) + (khz === 1000000 ? '（默认）' : ''));
 		});
 		if (!(cpu.available_khz || []).length) {
 			m.readonly = true;

@@ -4,6 +4,6 @@ freq=$(uci -q get system.cpu.frequency || true)
 [ -n "$freq" ] && exit 0
 uci batch <<'EOF'
 set system.cpu=cpu
-set system.cpu.frequency='1200000'
+set system.cpu.frequency='1000000'
 commit system
 EOF
