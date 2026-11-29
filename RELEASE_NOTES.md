@@ -1,16 +1,29 @@
 ## v0.9.0-beta
 
-- 内置 MACVLAN 内核模块和配套 `ip` 命令，可在 LuCI「网络 → 接口 → 设备」创建 MAC VLAN 并选择模式。
-- 优化 5 GHz HE160 单流吞吐，改善 TCP/UDP 上下行及双向传输。
-- 修复共享分页数据与 A-MSDU 校验和处理导致的数据布局错误。
-- 修复运行期暂停失败后无线停发，以及多客户端尾包等待时间不断延长的问题。
-- 改善 RSSI、CFO 有效样本采集，保留发送时间戳和独立请求 ID。
-- 修复 XG-PON/XGS-PON 恢复早期失败后丢失原始使能状态的问题。
-- 修复 IPTV 只使用主组播 GEM 的问题：按 OLT 下发的 IPv4 组播地址范围匹配对应的 GEM 通道，PPPoE 下也执行相同的组播过滤。
-- 完善流量策略回归，区分原厂行为与有意采用的优化策略。
-- 已知问题：本机 UDP 快速发送路径的 IPv4 出站策略兼容性仍待修复。
+本版重点是 5 GHz Wi-Fi 6：在 160 MHz 频宽下，单流 TCP 上下行均约 **1.70 Gbps**，UDP 均约 **1.90 Gbps**。此外，LuCI 新增 MACVLAN 配置支持，IPTV 可使用运营商分配的多个组播通道。
 
-### iperf3 单流吞吐
+### 新增功能
+
+- **MACVLAN**：在 LuCI「网络 → 接口 → 设备」选择「MAC VLAN」，即可在同一父接口上创建具有独立 MAC 地址的虚拟接口并选择工作模式。命令行也可通过 `ip link` 配置。
+- **SFTP 文件传输**：固件内置 SFTP 服务端，使用现有 SSH 账号即可上传固件或下载备份。
+- **内核工具支持**：启用内核 BTF 和性能事件，内置 `kmod-veth` 与 `kmod-sched-bpf` 模块。
+
+### Wi-Fi 性能与稳定性
+
+- 调整 5 GHz HE160 的发送聚合与队列调度，减少大流量上传时的反向发包开销，改善多台客户端同时传输时尾包等待过长的问题。
+- 修复无线驱动暂停失败后停止发包的问题；修正共享数据页和 A-MSDU 聚合包在校验和处理后的报文布局。
+- 修复 LuCI 加入上级 Wi-Fi 时未识别已有射频配置、导致原 AP 仍占用同一射频的问题。
+- 改进驱动对信号强度（RSSI）和频偏（CFO）的采样；发送路径保留 UDP 时间戳和独立请求 ID。
+
+### 光口、IPTV 与转发
+
+- **IPTV 组播**：以前只配置主 GEM 通道。现在按 OLT 下发的 IPv4 组播地址范围使用对应的 GEM；更新地址范围不再中断数据链路，PPPoE 封装的组播也按同一规则过滤。见 [#22](https://github.com/LeoooChen/PonWRT-TYFZA1/issues/22)。
+- **光链路恢复**：修复 XG-PON / XGS-PON 在恢复早期失败后丢失原有使能状态的问题。EPON 关闭硬件卸载时，即使清理失败，业务流量也保持走 CPU 转发。
+- **VLAN 转发**：修复流量卸载路径转发报文时未保留正确外层 VLAN 标签的问题。
+
+### 性能实测
+
+#### iperf3 单流吞吐
 
 Mac 通过 5 GHz Wi-Fi 6（160 MHz）连接 TYFZA1。iperf3 的 TCP 和 UDP 均为**单流测速**，上行、下行各测 20 秒。
 
@@ -19,11 +32,17 @@ Mac 通过 5 GHz Wi-Fi 6（160 MHz）连接 TYFZA1。iperf3 的 TCP 和 UDP 均�
 | TCP | 1704.7 | 1697.9 |
 | UDP | 1901.8 | 1902.4 |
 
-### LibreSpeed 测速
+#### LibreSpeed 测速
 
 下载 **1848 Mbps** · 上传 **1825 Mbps** · 延迟 **2.80 ms** · 抖动 **0.10 ms**
 
 <a href="https://raw.githubusercontent.com/LeoooChen/PonWRT-TYFZA1/main/assets/librespeed-0.9.0-beta.png"><img src="https://raw.githubusercontent.com/LeoooChen/PonWRT-TYFZA1/main/assets/librespeed-0.9.0-beta.png" width="360" alt="LibreSpeed：下载 1848 Mbps，上传 1825 Mbps，延迟 2.80 ms，抖动 0.10 ms"></a>
+
+### 已知问题
+
+- 本机发出的 IPv4 UDP 流量进入快速发送路径时，部分出站策略可能不生效。
+
+[查看自 v0.8.5-beta 以来的固件源码变更](https://github.com/LeoooChen/PonWRT-TYFZA1/compare/v0.8.5-beta...7ffbed1fdd49927fd82cb2e7e4c9ef6fa6d0573e)
 
 ## v0.8.5-beta
 
