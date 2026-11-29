@@ -486,14 +486,16 @@ end = upstream.index('\n\treturn 0;\n}',loop)+len('\n\treturn 0;\n}')
 parts.append('static int linux_vlan_actions(const struct flow_offload *flow,enum flow_offload_tuple_dir dir,struct nf_flow_rule *flow_rule) {\n'
              'const struct flow_offload_tuple *tuple,*other_tuple;int i;\n'+upstream[start:end])
 parts.append(test)
-with tempfile.TemporaryDirectory(dir=root / 'artifacts',prefix='fe-parser-') as work:
+with tempfile.TemporaryDirectory(prefix='fe-parser-') as work:
     source = Path(work) / 'parser.c'
     binary = Path(work) / 'parser'
     source.write_text('\n'.join(parts))
     subprocess.run(['cc','-g','-fsanitize=address,undefined','-fno-omit-frame-pointer',
         '-I'+str(drivers),str(source),'-o',str(binary)],check=True)
     subprocess.run([str(binary)],check=True)
-(root / 'logs/fe-flow-parser.json').write_text(json.dumps({
+report = root / 'logs/fe-flow-parser.json'
+report.parent.mkdir(exist_ok=True)
+report.write_text(json.dumps({
     'production_source_sha256':hashlib.sha256(native.encode()).hexdigest(),
     'Linux_NAT_builder_sha256':hashlib.sha256(upstream.encode()).hexdigest(),
     'Linux_version':'6.18.55','TCP_UDP_both_directions':True,
