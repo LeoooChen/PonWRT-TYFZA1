@@ -24,6 +24,7 @@ jobs:
           python3 scripts/test_lan_pm_mapping.py
           python3 scripts/test_lan_link_mode.py
           python3 scripts/test_fe_lan_lifecycle.py
+          python3 scripts/test_fe_interface_capacity.py
           python3 scripts/test_itu_pppoe_datapath.py
           python3 scripts/test_sta_client_lifecycle.py
           python3 scripts/test_radio_mesh.py
