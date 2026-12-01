@@ -68,7 +68,7 @@ with tempfile.TemporaryDirectory(prefix='wireless-country-') as directory:
     generated = subprocess.check_output(detect, text=True)
     (config / 'wireless').touch()
     subprocess.run(cli + ['batch'], input=generated, text=True, check=True)
-    for radio, band, ssid in [('radio0', '5g', 'PonWRT-5G'), ('radio1', '2g', 'PonWRT-2.4G')]:
+    for radio, band, ssid in [('radio0', '5g', 'TYFZA1-5G'), ('radio1', '2g', 'TYFZA1-2.4G')]:
         assert get(radio + '.country') == 'CN'
         assert get(radio + '.band') == band
         ap = 'default_' + radio + '.'

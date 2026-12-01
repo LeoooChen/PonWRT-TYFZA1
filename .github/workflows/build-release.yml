@@ -6,8 +6,13 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: Release tag (an existing tag must match the selected commit)
-        required: true
+        description: Release tag for publishing (an existing tag must match the selected commit)
+        required: false
+      build_only:
+        description: Build and upload workflow artifacts only
+        type: boolean
+        required: false
+        default: false
       config_file:
         description: Optional repository path to a custom OpenWrt config
         required: false
@@ -39,6 +44,7 @@ jobs:
           ref: ${{ github.sha }}
           fetch-depth: 0
       - name: Check release source
+        if: ${{ !inputs.build_only }}
         run: |
           case "$RELEASE_TAG" in
             v*) ;;
@@ -58,6 +64,7 @@ jobs:
             exit 1
           fi
       - name: Prepare release notes
+        if: ${{ !inputs.build_only }}
         run: |
           python3 scripts/test_release_notes.py
           python3 scripts/release_notes.py "$RELEASE_TAG" > "$RUNNER_TEMP/release-notes.md"
@@ -148,6 +155,7 @@ jobs:
             artifacts/build.log
           retention-days: 14
       - name: Publish release
+        if: ${{ !inputs.build_only }}
         run: |
           if ! gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release create "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" \
