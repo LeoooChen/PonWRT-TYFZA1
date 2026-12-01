@@ -4,7 +4,7 @@
 
 **天翼 TYFZA1 光猫的原生 OpenWrt 固件**
 
-PON 全制式光口 · 双频 Wi-Fi 6 · 双 PE 硬件加速 · 单镜像双机型兼容
+PON 光口 · 双频 Wi-Fi 6 · 双 PE 硬件加速 · 单镜像双机型兼容
 
 <p>
   <a href="https://github.com/LeoooChen/PonWRT-TYFZA1/releases"><img src="https://img.shields.io/github/v/release/LeoooChen/PonWRT-TYFZA1?include_prereleases&amp;label=release&amp;color=0f766e" alt="Latest Release"></a>
@@ -32,7 +32,7 @@ PON 全制式光口 · 双频 Wi-Fi 6 · 双 PE 硬件加速 · 单镜像双机�
 
 ## 核心特性
 
-- **全制式 PON 与 IPTV**：支持 EPON、10G-EPON、GPON、XG-PON 与 XGS-PON 线路认证，内置多组播通道与 IGMP 侦听管理。
+- **PON 与 IPTV**：支持 EPON（未测试）、10G-EPON、XG-PON 与 XGS-PON 线路认证，内置多组播通道与 IGMP 侦听管理。
 - **双频 Wi-Fi 6（HE160）**：5 GHz（RTL8852C）支持 160 MHz 频宽，2.4 GHz（RTL8192XB）支持 Wi-Fi 6，提供 AP、Client（STA）、Monitor 与 802.11s Mesh 模式。
 - **全链路硬件加速**：基于 RTL9617C 双 Taroko PE 核心与 NI/FE/QM 硬件转发引擎，实现有线与无线流量双向硬件卸载，并在 LuCI 实时展示加速状态与硬件流表计数。
 - **原生 OpenWrt 生态**：集成 LuCI 管理界面与 Argon 主题，内置 MACVLAN 与 SFTP 服务端，接入官方 APK 软件源并支持标准 `sysupgrade` 升级。
