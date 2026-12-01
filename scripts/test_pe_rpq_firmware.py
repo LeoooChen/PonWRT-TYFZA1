@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Run the linked MIPS RPQ consumer against mixed ARM/PE completions."""
 import json
-from pe_tx_ownership_fixture import initialize, map_report
+from pe_tx_ownership_fixture import NI_ID_BASE, initialize, map_report
 from pathlib import Path
 import struct
 
@@ -108,7 +108,7 @@ for batch in range(64):
         put(payload + member * 128, payload + (member + 1) * 128)
         put(payload + (member + 1) * 128, 0)
         status, polluted = (n + batch) & 7, (n + batch) & 1
-        report = 1 | status << 13 | (256 + member) << 16 | polluted << 31
+        report = 1 | status << 13 | (NI_ID_BASE + member) << 16 | polluted << 31
         reports.append(report)
         ni_reports += 1
         failed += bool(status or polluted)
@@ -139,7 +139,7 @@ for batch in range(64):
         wp = (wire >> 16) & 4095
         software = (report >> 16) & 4095
         ring = 4 if (wire >> 8) & 31 == 0x12 else 0
-        assert get(base + 0x40000 + (ring * 4096 + wp) * 4) == (software + 1 if software >= 256 else 0)
+        assert get(base + 0x40000 + (ring * 4096 + wp) * 4) == (software + 1 if software >= NI_ID_BASE else 0)
     slot = (batch + 255) & 255
     out = bytes(u.mem_read(forward + slot * 1024, offset + len(expected) * 4))
     assert out[:4] == raw[:4]
@@ -200,7 +200,8 @@ trace_write_hook = u.hook_add(UC_HOOK_MEM_WRITE, trace_write,
 trace_code_hook = u.hook_add(UC_HOOK_CODE, trace_instruction)
 
 # A rejected report must retain the real owner and preserve the raw evidence.
-member, bad_report = 50, (306 << 16) | 2
+member = 50
+bad_report = ((NI_ID_BASE + member) << 16) | 2
 owner, owner_meta = payload + 0x2000, 0x48100
 put(base + 0x20000 + member * 8, owner)
 put(base + 0x20004 + member * 8, owner_meta)

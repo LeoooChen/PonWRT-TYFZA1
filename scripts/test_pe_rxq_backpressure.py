@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """Execute linked PE capture/refill, ARM ordering, NI tail and RDU accounting."""
 from pathlib import Path
-from pe_tx_ownership_fixture import initialize,map_report
+from pe_tx_ownership_fixture import NI_ID_BASE,initialize,map_report
 import hashlib,json,random,struct,subprocess,sys
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/'analysis/python-deps'))
-from unicorn import Uc,UC_ARCH_MIPS,UC_MODE_MIPS32,UC_MODE_LITTLE_ENDIAN,UC_HOOK_MEM_WRITE,UC_HOOK_MEM_READ,UC_HOOK_CODE
+from unicorn import Uc,UC_ARCH_MIPS,UC_MODE_MIPS32,UC_MODE_LITTLE_ENDIAN,UC_PROT_READ,UC_HOOK_MEM_WRITE,UC_HOOK_MEM_READ,UC_HOOK_CODE
 from unicorn.mips_const import UC_MIPS_REG_A0,UC_MIPS_REG_A1,UC_MIPS_REG_A2,UC_MIPS_REG_SP,UC_MIPS_REG_RA,UC_MIPS_REG_PC
 P=Path(sys.argv[1]);binary=(P/'pe-tx.bin').read_bytes()
 symbols={s[2]:int(s[0],16) for l in subprocess.check_output(['llvm-nm-18',str(P/'pe-wd.elf')],text=True).splitlines() if len(s:=l.split())==3}
@@ -15,6 +15,8 @@ IDS,IDLE,MAP,STATUS,TAIL=0x1a000,0x1a400,0x17400,0xf000,0x17810
 class Machine:
  def __init__(self):
   self.u=Uc(UC_ARCH_MIPS,UC_MODE_MIPS32|UC_MODE_LITTLE_ENDIAN)
+  # pe_cache_flush completes the CP0 update with a read from uncached DDR word zero.
+  self.u.mem_map(0,4096,UC_PROT_READ)
   for a,n in ((0x1fc00000,0x10000),(B,0x80000),(BAR,0x10000),(RX,514*16384),(BD,4096),(ST,0x20000),(VP,4096),(NI,8192),(TABLE,4096),(0x10000000,0x10000)):self.u.mem_map(a,n)
   self.put(0x10002300,(1<<31)|(1<<13));self.put(0x100038c4,0xa0000000)
   self.u.mem_write(0x1fc00000,binary);self.tag=8190;self.slot=254;self.pending_w1c=None;self.isr=0;self.acks=[]
@@ -241,7 +243,8 @@ if 'rx_uplink_publish' in symbols:
 
 # NI can finish a published batch after PE samples VP_READ. Recheck EPP
 # usage when the stale in-flight count would otherwise block an MPDU.
-for epp_used,admitted in ((32,True),(96,False)):
+EPP_GATE=384
+for epp_used,admitted in ((EPP_GATE-32,True),(EPP_GATE,False)):
  r=reorder_peer()
  r.put(MB+90*4,80);r.put(VP+0x18,80)
  r.put(0x1000659c,1);r.put(0x10007000,epp_used*8)
@@ -624,15 +627,15 @@ r.process();assert r.get(MB+94*4)==1 and not r.get(MB+90*4)
 assert r.get(ST+1024)==1<<31|0x123 and r.get(ST+1028)==1
 r.inventory()
 
-# Late retries within 1ms stay in PE; true gaps fall back at the deadline.
+# Late retries within 4ms stay in PE; true gaps fall back at the deadline.
 # TSF wrap must not extend the deadline or expire it early.
 for start in (100,0xffffff00):
  r=reorder_peer();r.put(BAR+0xc438,start)
  r.arrive(data_frame(0x124,3),True);r.capture();r.process()
  assert not r.get(MB+94*4) and not r.get(MB+175*4)
- r.put(BAR+0xc438,(start+999)&0xffffffff);r.process()
+ r.put(BAR+0xc438,(start+3999)&0xffffffff);r.process()
  assert not r.get(MB+94*4)
- r.put(BAR+0xc438,(start+1000)&0xffffffff);r.process()
+ r.put(BAR+0xc438,(start+4000)&0xffffffff);r.process()
  assert r.get(MB+94*4)==1 and r.get(MB+175*4)==1 and not r.get(MB+90*4)
  r.inventory()
 for start in (0,0xffffff00):
@@ -859,7 +862,8 @@ for fault in (None,'head_protocol','other_protocol','other_replay','other_gap','
 
 # A stateless PHY report between the two data frames does not change BA order.
 r=reorder_peer();r.arrive(data_frame(0x124,3),True);r.capture()
-at,_=r.arrive(bytes(32));r.put(at+4,32|1<<31|1<<24);r.capture()
+payload=physts(3);at,_=r.arrive(payload);r.put(at+4,len(payload)|1<<31|1<<24|1<<23)
+r.put(at+8,4);r.put(at+16,1);r.put(BAR+0xc438,10000);r.capture()
 r.arrive(data_frame(0x123,2),True);r.capture();r.process();r.process();r.process();r.process()
 assert r.get(MB+90*4)==2 and r.get(MB+175*4)==3 and r.get(MB+94*4)==1
 assert r.get(ST+1024)==1<<31|0x125 and r.get(MB+191*4)==1
@@ -924,7 +928,7 @@ for blocked in (None, 'ARM', 'NI', 'reorder'):
  if blocked=='ARM':r.arrive(bytes(60));r.capture()
  if blocked=='NI':
   for i in range(3,8):r.arrive(data_frame(0x123+i,2+i),True);r.capture()
-  r.put(0x1000659c,1);r.put(0x10007000,93*8);r.put(0x10007100,0)
+  r.put(0x1000659c,1);r.put(0x10007000,(EPP_GATE-3)*8);r.put(0x10007100,0)
  if blocked=='reorder':r.arrive(data_frame(0x127,6),True);r.capture()
  writes=[]
  def published(uc,access,a,size,value,data):
@@ -994,7 +998,7 @@ pipeline.put(MB+187*4,tx)
 for j,v in ((0,0x50455744),(3,1),(140,MB|0xa0000000),(142,1)):pipeline.put(MB+j*4,v)
 for j,v in ((3,1),(2,BAR|0xa0000000),(30,1),(68,rpq),(72,rpq+1024),(78,1),(116,0x6380),(117,6)):pipeline.put(txmb+j*4,v)
 initialize(pipeline.u,tx)
-map_report(pipeline.u,tx,256<<16|1)
+map_report(pipeline.u,tx,256<<16|1,request=NI_ID_BASE)
 pipeline.put(tx+0x20000,rpq+2048);pipeline.put(tx+0x20004,1<<15|1<<8)
 pipeline.put(tx+0x18000+8*4,1)
 pipeline.put(rpq,24|0xc000|1<<16);pipeline.put(rpq+4,7<<24|4);pipeline.put(rpq+20,256<<16|1)
@@ -1022,22 +1026,22 @@ actor(txmb,tx+0x1fff0)
 assert eq_returns==[rpq+2048|6] and pipeline.get(txmb+30*4)==0
 assert pipeline.get(txmb+45*4)==pipeline.get(txmb+46*4)==1
 assert pipeline.get(txmb+67*4)==1
-# PE0 posts RX events; only PE1 flushes them to the shared timer. An event
+# PE0 posts RX events; only PE1 signals the shared SOFT1 interrupt. An event
 # arriving while ARM has an outstanding IRQ must be signalled after ACK.
 pipeline.u.mem_map(0x10029000,4096)
-pipeline.put(MB+64*4,0xb00290b0)
+pipeline.put(MB+64*4,0xb0029014)
 pipeline.put(MB+67*4,1)
 actor(MB,B+0x1fff0)
-assert pipeline.get(0x100290b4)==0 and pipeline.get(MB+69*4)==0
+assert pipeline.get(0x10029014)==0 and pipeline.get(MB+69*4)==0
 actor(txmb,tx+0x1fff0)
-assert pipeline.get(0x100290b4)==0x80 and pipeline.get(MB+69*4)==1
-pipeline.put(0x100290b4,0)
+assert pipeline.get(0x10029014)==1 and pipeline.get(MB+69*4)==1
+pipeline.put(0x10029014,0)
 pipeline.put(MB+67*4,2)
 actor(txmb,tx+0x1fff0)
-assert pipeline.get(0x100290b4)==0 and pipeline.get(MB+69*4)==1
+assert pipeline.get(0x10029014)==0 and pipeline.get(MB+69*4)==1
 pipeline.put(MB+66*4,1)
 actor(txmb,tx+0x1fff0)
-assert pipeline.get(0x100290b4)==0x80 and pipeline.get(MB+69*4)==2
+assert pipeline.get(0x10029014)==1 and pipeline.get(MB+69*4)==2
 n.arrive();n.call();n.arrive(data_frame(0x123,2),True);n.call()
 assert n.get(ST+1024)==1<<31|0x123 and n.get(MB+90*4)==0
 n.arm_ack();n.call();assert n.get(MB+90*4)==1 and n.get(ST+1024)==1<<31|0x124
@@ -1047,8 +1051,11 @@ for kind in (1,8,10,0xb4,0xc4,0xd4,0x94):
  z.put(B+0x11a08,1);z.put(ST+0x10008,1<<31|1<<8);z.put(ST+1024,1<<31|0x123)
  for j,v in ((88,VP|0xa0000000),(89,NI),(93,1),(106,ST)):z.put(MB+j*4,v)
  frame=bytes([kind,0])+bytes(30) if kind>=0x80 else bytes(32)
+ if kind==1:frame=physts(3)
  at,_=z.arrive(frame)
- if kind<0x80:z.put(at+4,32|1<<31|kind<<24)
+ if kind<0x80:z.put(at+4,len(frame)|1<<31|kind<<24)
+ if kind==1:
+  z.put(at+4,len(frame)|1<<31|1<<24|1<<23);z.put(at+8,4);z.put(at+16,1);z.put(BAR+0xc438,10000)
  z.call();assert z.get(MB+94*4)==1 and z.get(MB+95*4)==0
  z.arrive(data_frame(0x123,2),True);z.call()
  assert z.get(MB+90*4)==1 and z.get(ST+1024)==1<<31|0x124
