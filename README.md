@@ -135,6 +135,7 @@ sysupgrade -n /tmp/sysupgrade.bin
 
 **接口与无线说明**
 
+- **默认热点**：全新刷入或恢复出厂后，`TYFZA1-2.4G` 和 `TYFZA1-5G` 默认开启，使用 WPA2，初始密码均为 `88888888`。保留配置升级会沿用已有无线设置。
 - **网口与 MAC**：`lan1`–`lan4` 与机身 LAN1–LAN4 一一对应（2.5G 版蓝口为 `lan1`），PON 业务接口为 `pon0`。业务 MAC 默认读取自原厂 `ELAN_MAC_ADDR`，可在网络接口中自定义；**「ONU → 线路与认证」** 中的 ONU MAC 用于 EPON 注册与 OAM。
 - **无线工作模式**：支持 AP、Client（STA）、Monitor 和 802.11s Mesh（每个射频支持运行一个主接口）。可使用单频段 STA 连接上级 Wi-Fi、另一频段开启 AP 组成无线中继。STA 支持 CCMP 及 PE/NI/FE 硬件加速（详见 [STA 实现记录](docs/sta-hardware-offload.md)）；Mesh 由 mac80211 转发并采用 SAE 软件加密。
 - **DFS 信道**：选用 5 GHz DFS 信道时，无线会先执行雷达检测（CAC），完成后自动广播 SSID。
