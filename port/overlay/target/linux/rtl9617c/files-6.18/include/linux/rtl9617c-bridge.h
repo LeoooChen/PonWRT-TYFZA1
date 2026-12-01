@@ -4,6 +4,12 @@
 
 #include <linux/types.h>
 
+struct net;
+struct net_device;
+struct nf_hook_ops;
+bool rtl_wifi_owns_ingress(const struct nf_hook_ops *ops);
+int rtl9617c_bridge_hairpin_flush(struct net *net,const struct net_device *dev);
+
 struct rtl9617c_bridge_tag {
 	u16 tci, protocol;
 };

@@ -51,8 +51,11 @@ struct wireless_dev {int iftype;};
 struct net_device {int id;struct wireless_dev *ieee80211_ptr;};
 struct rtl_fe_port {struct list_head list;struct net_device *netdev;unsigned int wifi_id,destination;bool retired;};
 struct rtl_fe_wifi_peer {struct list_head list;struct rtl_fe_port *port;u8 address[6];unsigned int destination;};
-struct rtl_fe_flow {struct list_head list;struct rtl_fe_port *output;u8 destination[6];unsigned int hash_index,crc16;bool installed,deleting;};
-struct rtl_fe {struct list_head ports,flows,wifi_peers;int lock;void *memory;};
+struct rtl_fe_flow {struct list_head list;struct rtl_fe_port *input,*output;u8 destination[6],ethernet_source[6];unsigned int hash_index,crc16;bool installed,deleting,learned;};
+struct rtl_fe {struct list_head ports,flows,wifi_peers;int lock;void *memory,*bridge;};
+static unsigned int revoked,epoch;
+static void fe_bridge_invalidate_pending(void *bridge){(void)bridge;epoch++;}
+static int fe_delete(struct rtl_fe *fe,struct rtl_fe_flow *flow){assert(fe->lock);list_del(&flow->list);revoked++;return 0;}
 struct rtl_dq_io {struct rtl_fe *fe;};
 static struct rtl_dq_io fe_io(struct rtl_fe *fe){return (struct rtl_dq_io){fe};}
 static void mutex_lock(int *p){assert(!*p);*p=1;}
@@ -108,6 +111,11 @@ int main(void){
  assert(!memcmp(memory[2],original[2],96));
  assert(!rtl_fe_wifi_peer_route(&fe,&a,mac,0));assert(transactions==previous+4);
  assert(!memcmp(memory,original,sizeof(memory)));
+ a.ieee80211_ptr=NULL;
+ assert(!rtl_fe_wifi_peer_route(&fe,&a,mac,19));
+ flows[0].learned=flows[1].learned=true;flows[0].input=flows[1].input=&ports[0];
+ memcpy(flows[1].ethernet_source,mac,6);
+ assert(!rtl_fe_wifi_peer_route(&fe,&a,mac,0));assert(revoked==2 && epoch==3);
  puts("FE peer route: exact peer/AP matching, NAT bytes preserved, age/cache withdrawal ordering, restore and removal passed");
 }
 '''

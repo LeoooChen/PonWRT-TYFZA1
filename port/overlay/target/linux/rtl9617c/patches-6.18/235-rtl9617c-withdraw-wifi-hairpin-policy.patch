@@ -1,0 +1,104 @@
+--- a/net/bridge/br_switchdev.c
++++ b/net/bridge/br_switchdev.c
+@@ -8,2 +8,5 @@
+ #include <net/switchdev.h>
++#ifdef CONFIG_RTL9617C_XRAM_ETH
++#include <linux/rtl9617c-bridge.h>
++#endif
+ 
+@@ -95,6 +98,13 @@
+ 	if (!mask)
+ 		return 0;
+ 
++#ifdef CONFIG_RTL9617C_XRAM_ETH
++	if (mask & (BR_HAIRPIN_MODE | BR_ISOLATED | BR_PORT_LOCKED)) {
++		err = rtl9617c_bridge_hairpin_flush(dev_net(p->dev), p->dev);
++		if (err)
++			return err;
++	}
++#endif
+ 	attr.id = SWITCHDEV_ATTR_ID_PORT_PRE_BRIDGE_FLAGS;
+ 	attr.u.brport_flags.val = flags;
+ 	attr.u.brport_flags.mask = mask;
+--- a/net/bridge/br_vlan.c
++++ b/net/bridge/br_vlan.c
+@@ -6,2 +6,5 @@
+ #include <net/switchdev.h>
++#ifdef CONFIG_RTL9617C_XRAM_ETH
++#include <linux/rtl9617c-bridge.h>
++#endif
+ 
+@@ -903,2 +906,7 @@
+ 
++#ifdef CONFIG_RTL9617C_XRAM_ETH
++	err = rtl9617c_bridge_hairpin_flush(dev_net(br->dev), br->dev);
++	if (err)
++		return err;
++#endif
+ 	br_opt_toggle(br, BROPT_VLAN_ENABLED, !!val);
+--- a/net/netfilter/core.c
++++ b/net/netfilter/core.c
+@@ -10,2 +10,5 @@
+ #include <linux/netfilter.h>
++#ifdef CONFIG_RTL9617C_XRAM_ETH
++#include <linux/rtl9617c-bridge.h>
++#endif
+ #include <net/protocol.h>
+@@ -578,5 +581,16 @@
+ 	}
+ 
++#ifdef CONFIG_RTL9617C_XRAM_ETH
++	if (reg->pf == NFPROTO_BRIDGE || reg->pf == NFPROTO_NETDEV ||
++	    (reg->pf == NFPROTO_INET && reg->hooknum == NF_INET_INGRESS)) {
++		err = rtl9617c_bridge_hairpin_flush(net, reg->pf == NFPROTO_BRIDGE ? NULL : reg->dev);
++		if (err) {
++			nf_unregister_net_hook(net, reg);
++			return err;
++		}
++	}
++#endif
++
+ 	return 0;
+ }
+ EXPORT_SYMBOL(nf_register_net_hook);
+--- a/include/net/tcx.h
++++ b/include/net/tcx.h
+@@ -7,2 +7,5 @@
+ #include <linux/bpf_mprog.h>
++#ifdef CONFIG_RTL9617C_XRAM_ETH
++#include <linux/rtl9617c-bridge.h>
++#endif
+ 
+@@ -98,6 +101,10 @@
+ 
+ 	*created = false;
+ 	if (!entry) {
++#ifdef CONFIG_RTL9617C_XRAM_ETH
++		if (rtl9617c_bridge_hairpin_flush(dev_net(dev), dev))
++			return NULL;
++#endif
+ 		entry = tcx_entry_create();
+ 		if (!entry)
+ 			return NULL;
+--- a/net/core/dev.c
++++ b/net/core/dev.c
+@@ -90,6 +90,9 @@
+ #include <linux/interrupt.h>
+ #include <linux/if_ether.h>
+ #include <linux/netdevice.h>
++#ifdef CONFIG_RTL9617C_XRAM_ETH
++#include <linux/rtl9617c-bridge.h>
++#endif
+ #include <linux/etherdevice.h>
+ #include <linux/ethtool.h>
+ #include <linux/ethtool_netlink.h>
+@@ -10342,2 +10345,9 @@
+ 
++#ifdef CONFIG_RTL9617C_XRAM_ETH
++	if (prog) {
++		err = rtl9617c_bridge_hairpin_flush(dev_net(dev), dev);
++		if (err)
++			return err;
++	}
++#endif
+ 	memset(&xdp, 0, sizeof(xdp));

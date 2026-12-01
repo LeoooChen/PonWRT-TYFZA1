@@ -17,6 +17,7 @@
 #include <net/rps.h>
 #include "rtl9617c-ni.h"
 #include <linux/rtl9617c-wifi.h>
+#include <linux/rtl9617c-bridge.h>
 
 #define RTL_WIFI_RPS_LOG 10
 
@@ -90,6 +91,11 @@ static unsigned int wifi_ingress(void *private, struct sk_buff *skb,
 	if (ret) { kfree_skb(copy); return NF_ACCEPT; }
 	consume_skb(skb);
 	return NF_STOLEN;
+}
+
+bool rtl_wifi_owns_ingress(const struct nf_hook_ops *ops)
+{
+	return ops->hook == wifi_ingress;
 }
 
 static void wifi_receive(struct rtl9617c_ni_wifi_endpoint *endpoint,

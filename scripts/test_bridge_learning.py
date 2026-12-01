@@ -11,7 +11,7 @@ source = (drivers / 'rtl9617c-fe-bridge.h').read_text()
 fe = (drivers / 'rtl9617c-fe.c').read_text()
 
 def function(name):
-    match = re.search(r'^static [^\n]*\b' + name + r'\([^;]*?\)\s*\{', source, re.M)
+    match = re.search(r'^(?:static )?[^\s][^\n]*\b' + name + r'\([^;]*?\)\s*\{', source, re.M)
     start = match.start()
     end = source.index('{', start) + 1
     depth = 1
@@ -55,6 +55,22 @@ typedef uint8_t u8;typedef uint16_t u16,__be16;typedef uint32_t u32;typedef uint
 #define HZ 100
 #define system_wq 0
 #define READ_ONCE(v) (v)
+#define IS_BUILTIN(v) 1
+#define IS_ENABLED(v) 1
+#define NL80211_IFTYPE_AP 3
+#define BR_HAIRPIN_MODE 1
+#define BR_ISOLATED 2
+#define BR_PORT_LOCKED 4
+#define NF_BR_PRE_ROUTING 0
+#define NF_BR_FORWARD 2
+#define NF_BR_POST_ROUTING 4
+#define NF_HOOK_OP_NFT_FT 3
+#define CONFIG_NET_XGRESS 1
+#define CONFIG_NETFILTER_EGRESS 1
+#define rcu_access_pointer(v) (v)
+#define rcu_dereference(v) (v)
+#define rcu_read_lock() ((void)0)
+#define rcu_read_unlock() ((void)0)
 #define time_after(a,b) ((long)((b)-(a))<0)
 struct rb_node {bool indexed;};struct rb_root {unsigned int count;};
 static void rb_erase(struct rb_node *n,struct rb_root *r){assert(n->indexed && r->count);n->indexed=false;r->count--;}
@@ -65,8 +81,16 @@ struct list_head {struct list_head *next,*prev;};
 #define list_last_entry(h,t,m) container_of((h)->prev,t,m)
 static void init_list(struct list_head *h){h->next=h->prev=h;}
 static void list_add_tail(struct list_head *n,struct list_head *h){n->prev=h->prev;n->next=h;h->prev->next=n;h->prev=n;}
-struct net {unsigned int references;};
-struct net_device {unsigned int ifindex,state;bool running,carrier,bridge,filtering;u16 vlan,protocol,pvid,qos;struct net_device *master,*lower;struct net *net;};
+struct sk_buff;struct nf_hook_state;
+struct nf_hook_ops {unsigned int (*hook)(void *,struct sk_buff *,const struct nf_hook_state *);int hook_ops_type;};
+struct nf_hook_entries {unsigned int num_hook_entries;struct nf_hook_ops *ops[3];};
+#define nf_hook_entries_get_hook_ops(e) ((e)->ops)
+struct net {unsigned int references;struct {struct nf_hook_entries *hooks_bridge[5];} nf;};
+struct wireless_dev {int iftype;};
+struct net_device {unsigned int ifindex,state;bool running,carrier,bridge,filtering;u16 vlan,protocol,pvid,qos;struct net_device *master,*lower;struct net *net;struct wireless_dev *ieee80211_ptr;unsigned int flags,xdp;struct nf_hook_entries *nf_hooks_ingress,*nf_hooks_egress;void *tcx_ingress,*tcx_egress;};
+static bool br_port_flag_is_set(struct net_device *dev,unsigned int flags){return dev->flags&flags;}
+static unsigned int dev_xdp_prog_count(struct net_device *dev){return dev->xdp;}
+bool rtl_wifi_owns_ingress(const struct nf_hook_ops *ops){return false;}
 struct sk_buff {u8 frame[96];unsigned int len,priority;u16 vlan,vlan_proto;bool tagged,gso,extension;struct rtl9617c_bridge_frame saved;};
 struct ethhdr {u8 h_dest[6],h_source[6];__be16 h_proto;} __attribute__((packed));
 struct vlan_hdr {__be16 h_vlan_TCI,h_vlan_encapsulated_proto;};
@@ -78,7 +102,12 @@ struct work_struct {int unused;};struct delayed_work {struct work_struct work;un
 struct rtl_dq_io {int unused;};
 struct rtl_fe {struct rb_root cookies;struct list_head flows;struct rtl_fe_port *ports[2];struct net_device *itu_netdev;struct rtl_itu_paths *itu_paths;unsigned char ppp_protocol_ids[2];bool enabled;int lock;};
 struct fe_bridge_packet {struct net *net;struct rtl9617c_bridge_frame input,output;unsigned int bridge,ingress,egress;u16 vid;};
-struct rtl_fe_bridge {struct rtl_fe *fe;struct delayed_work work;int pending_lock;unsigned int read,write;int epoch,flush;bool stopping;struct fe_bridge_packet pending[256];};
+struct rtl_fe_bridge {struct rtl_fe *fe;struct delayed_work work;int pending_lock;unsigned int read,write;int epoch,flush;bool stopping;struct fe_bridge_packet pending[256];struct nf_hook_ops hooks[2];};
+static int fe_bridge_policy_lock;
+static struct rtl_fe_bridge *fe_bridge_owner;
+static unsigned int admitted;
+static bool fe_wifi_peer(struct rtl_fe *fe,struct rtl_fe_port *p,const u8 *addr){return admitted&(1U<<addr[5]);}
+#define atomic_inc(p) (++*(p))
 static struct net_device *devices[128],*fdb_source,*fdb_destination;
 static unsigned int installed,deleted,refreshed,age=2;
 static unsigned long jiffies=100;
@@ -224,10 +253,53 @@ int main(void){
  output.out=&vlan;
  assert(fe_bridge_forwarded(&bridge,&skb,&output)==NF_ACCEPT);
  assert(!net.references && bridge.write==write && bridge.work.queued==queued);
+ output.out=&pon;
+ struct wireless_dev ap={.iftype=NL80211_IFTYPE_AP};pon.ieee80211_ptr=&ap;pon.flags=BR_HAIRPIN_MODE;
+ fdb_source=fdb_destination=&pon;
+ struct nf_hook_entries pre={1,{&bridge.hooks[0]}},post={1,{&bridge.hooks[1]}},foreign={};
+ net.nf.hooks_bridge[NF_BR_PRE_ROUTING]=&pre;net.nf.hooks_bridge[NF_BR_POST_ROUTING]=&post;
+ fe_bridge_owner=&bridge;
+ for(unsigned int flags=0;flags<8;flags++){
+  pon.flags=flags;
+  assert(fe_bridge_hairpin_port(&pon)==(flags==BR_HAIRPIN_MODE));
+ }
+ pon.flags=BR_HAIRPIN_MODE;
+ for(admitted=0;admitted<=6;admitted+=2){
+  fe_bridge_forwarded(&bridge,&skb,&output);fe_bridge_work(&bridge.work.work);
+  assert(installed==(admitted==6?5:4));
+ }
+ assert(last.input==&pp && last.output==&pp && last.key.mask==58);
+ fe_bridge_forwarded(&bridge,&skb,&output);
+ assert(!rtl9617c_bridge_hairpin_flush(&net,&pon));
+ assert(fe.flows.next==&fe.flows);
+ fe_bridge_work(&bridge.work.work);assert(installed==5 && !net.references);
+ skb.extension=false;fe_bridge_wire(&bridge,&skb,&wire);fe_bridge_capture(&bridge,&skb,&input);
+ admitted=6;net.nf.hooks_bridge[NF_BR_FORWARD]=&foreign;
+ fe_bridge_forwarded(&bridge,&skb,&output);fe_bridge_work(&bridge.work.work);assert(installed==5);
+ net.nf.hooks_bridge[NF_BR_FORWARD]=NULL;
+ struct nf_hook_ops flowtable={.hook_ops_type=NF_HOOK_OP_NFT_FT},filter={};
+ struct nf_hook_entries ingress={2,{&flowtable,&filter}};
+ pon.nf_hooks_ingress=&ingress;
+ skb.frame[12]=0x08;skb.frame[13]=0x00;skb.extension=false;
+ fe_bridge_wire(&bridge,&skb,&wire);fe_bridge_capture(&bridge,&skb,&input);
+ fe_bridge_forwarded(&bridge,&skb,&output);fe_bridge_work(&bridge.work.work);assert(installed==5);
+ ingress.num_hook_entries=1;
+ fe_bridge_forwarded(&bridge,&skb,&output);fe_bridge_work(&bridge.work.work);
+ assert(installed==6 && last.ethernet_protocol==ETH_P_IP && last.input==last.output);
+ assert(!rtl9617c_bridge_hairpin_flush(&net,&lan) && fe.flows.next!=&fe.flows);
+ assert(!rtl9617c_bridge_hairpin_flush(&net,&pon) && fe.flows.next==&fe.flows);
+ skb.extension=false;fe_bridge_wire(&bridge,&skb,&wire);fe_bridge_capture(&bridge,&skb,&input);
+ pon.nf_hooks_egress=&foreign;assert(!fe_bridge_hairpin_policy(&bridge,&net,&pon));pon.nf_hooks_egress=NULL;
+ pon.xdp=1;assert(!fe_bridge_hairpin_policy(&bridge,&net,&pon));pon.xdp=0;
+ pon.tcx_ingress=&pon;assert(!fe_bridge_hairpin_policy(&bridge,&net,&pon));pon.tcx_ingress=NULL;
+ br.filtering=true;write=bridge.write;fe_bridge_forwarded(&bridge,&skb,&output);assert(bridge.write==write);
+ br.filtering=false;pon.flags|=BR_ISOLATED;fe_bridge_forwarded(&bridge,&skb,&output);assert(bridge.write==write);
+ pon.flags=BR_HAIRPIN_MODE;skb.saved.tags=1;fe_bridge_forwarded(&bridge,&skb,&output);assert(bridge.write==write);
+ puts("AP hairpin: authorized pair, isolation/locked port, VLAN, software policies and queued-rule withdrawal passed");
  puts("Bridge learner: real wire/bridge hooks, VLAN subinterfaces, PCP/DEI, access VID, PPPoE preservation, FDB ageing/movement, STP and link changes passed");
 }
 '''
-functions = ''.join(function(name) for name in ['fe_bridge_physical','fe_bridge_frame','fe_bridge_wire','fe_bridge_capture','fe_bridge_forwarded','fe_bridge_ports','fe_bridge_learn','fe_bridge_work'])
+functions = ''.join(function(name) for name in ['fe_bridge_invalidate_pending','rtl9617c_bridge_hairpin_flush','fe_bridge_hairpin_port','fe_bridge_physical','fe_bridge_frame','fe_bridge_wire','fe_bridge_hairpin_policy','fe_bridge_capture','fe_bridge_forwarded','fe_bridge_ports','fe_bridge_learn','fe_bridge_work'])
 with tempfile.TemporaryDirectory(dir=root/'artifacts',prefix='bridge-learning-') as directory:
     directory=Path(directory)
     (directory/'bridge.c').write_text(common+structs+backend+(drivers/'rtl9617c-fe-vlan.h').read_text()+functions+test)

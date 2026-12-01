@@ -33,6 +33,7 @@
 struct rtl_fe_bridge;
 static struct rtl_fe_bridge *fe_bridge_start(struct rtl_fe *fe);
 static void fe_bridge_stop(struct rtl_fe_bridge *bridge);
+static void fe_bridge_invalidate_pending(struct rtl_fe_bridge *bridge);
 
 #define FE_INTERFACES 64
 #define FE_COUNTERS 32
@@ -1310,7 +1311,7 @@ int rtl_fe_wifi_peer_route(struct rtl_fe *fe,struct net_device *netdev,const u8 
 {
  struct rtl_fe_port *port;
  struct rtl_fe_wifi_peer *peer;
- struct rtl_fe_flow *flow;
+ struct rtl_fe_flow *flow,*next;
  struct rtl_dq_io io=fe_io(fe);
  int ret=0;
 
@@ -1325,8 +1326,18 @@ int rtl_fe_wifi_peer_route(struct rtl_fe *fe,struct net_device *netdev,const u8 
   list_add_tail(&peer->list,&fe->wifi_peers);
  }
  if(destination)peer->destination=destination;
- list_for_each_entry(flow,&fe->flows,list) {
+ if(!destination && peer) {
+  list_del(&peer->list);kfree(peer);
+  fe_bridge_invalidate_pending(fe->bridge);
+ }
+ list_for_each_entry_safe(flow,next,&fe->flows,list) {
   u32 *action;
+  if(!destination && flow->learned && flow->input==port && flow->output==port &&
+     (ether_addr_equal(flow->ethernet_source,address) || ether_addr_equal(flow->destination,address))) {
+   ret=fe_delete(fe,flow);
+   if(ret)goto unlock;
+   continue;
+  }
   if(!flow->installed || flow->deleting || flow->output!=port ||
      (!fe_wifi_client(port) && !ether_addr_equal(flow->destination,address)))continue;
   /* Withdraw both lookup locations before changing an in-flight flow's output. */
@@ -1340,7 +1351,6 @@ int rtl_fe_wifi_peer_route(struct rtl_fe *fe,struct net_device *netdev,const u8 
   ret=rtl_fe_main_age(&io,flow->hash_index,1);
   if(ret)goto unlock;
  }
- if(!destination && peer){list_del(&peer->list);kfree(peer);}
 unlock:
  mutex_unlock(&fe->lock);
  return ret;

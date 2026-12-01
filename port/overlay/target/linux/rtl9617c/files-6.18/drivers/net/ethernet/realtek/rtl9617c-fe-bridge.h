@@ -38,6 +38,72 @@ struct rtl_fe_bridge {
 
 /* There is one NI/FE complex on RTL9617C. Namespace hooks share that owner. */
 static struct rtl_fe_bridge *fe_bridge_owner;
+static DEFINE_MUTEX(fe_bridge_policy_lock);
+
+static void fe_bridge_invalidate_pending(struct rtl_fe_bridge *bridge)
+{
+ if(bridge)atomic_inc(&bridge->epoch);
+}
+
+int rtl9617c_bridge_hairpin_flush(struct net *net,const struct net_device *dev)
+{
+ struct rtl_fe_bridge *bridge;
+ struct rtl_fe_flow *flow,*next;
+ int ret=0;
+
+ mutex_lock(&fe_bridge_policy_lock);
+ bridge=fe_bridge_owner;
+ if(bridge) {
+  mutex_lock(&bridge->fe->lock);
+  fe_bridge_invalidate_pending(bridge);
+  list_for_each_entry_safe(flow,next,&bridge->fe->flows,list) {
+   if(!flow->learned || flow->input!=flow->output || dev_net(flow->input->netdev)!=net)continue;
+   if(dev && dev!=flow->input->netdev && dev->ifindex!=flow->bridge_index)continue;
+   ret=fe_delete(bridge->fe,flow);
+   if(ret)break;
+  }
+  mutex_unlock(&bridge->fe->lock);
+ }
+ mutex_unlock(&fe_bridge_policy_lock);
+ return ret;
+}
+EXPORT_SYMBOL_GPL(rtl9617c_bridge_hairpin_flush);
+
+static bool fe_bridge_hairpin_port(struct net_device *dev)
+{
+ return IS_BUILTIN(CONFIG_RTL9617C_XRAM_ETH) && IS_ENABLED(CONFIG_NET_SWITCHDEV) &&
+  dev->ieee80211_ptr && dev->ieee80211_ptr->iftype==NL80211_IFTYPE_AP &&
+  br_port_flag_is_set(dev,BR_HAIRPIN_MODE) && !br_port_flag_is_set(dev,BR_ISOLATED|BR_PORT_LOCKED);
+}
+
+static unsigned int fe_bridge_wire(void *private,struct sk_buff *skb,const struct nf_hook_state *state);
+
+static bool fe_bridge_hairpin_policy(struct rtl_fe_bridge *bridge,struct net *net,struct net_device *dev)
+{
+ const struct nf_hook_entries *pre,*post,*ingress;
+ unsigned int index;
+ bool allowed;
+
+ rcu_read_lock();
+ pre=rcu_dereference(net->nf.hooks_bridge[NF_BR_PRE_ROUTING]);
+ post=rcu_dereference(net->nf.hooks_bridge[NF_BR_POST_ROUTING]);
+ allowed=pre && pre->num_hook_entries==1 && nf_hook_entries_get_hook_ops(pre)[0]==&bridge->hooks[0] &&
+  post && post->num_hook_entries==1 && nf_hook_entries_get_hook_ops(post)[0]==&bridge->hooks[1] &&
+  !rcu_access_pointer(net->nf.hooks_bridge[NF_BR_FORWARD]);
+ ingress=rcu_dereference(dev->nf_hooks_ingress);
+ for(index=0;allowed && ingress && index<ingress->num_hook_entries;index++) {
+  const struct nf_hook_ops *ops=READ_ONCE(nf_hook_entries_get_hook_ops(ingress)[index]);
+  allowed=ops->hook==fe_bridge_wire || rtl_wifi_owns_ingress(ops) || ops->hook_ops_type==NF_HOOK_OP_NFT_FT;
+ }
+#ifdef CONFIG_NETFILTER_EGRESS
+ allowed=allowed && !rcu_access_pointer(dev->nf_hooks_egress);
+#endif
+#ifdef CONFIG_NET_XGRESS
+ allowed=allowed && !rcu_access_pointer(dev->tcx_ingress) && !rcu_access_pointer(dev->tcx_egress);
+#endif
+ rcu_read_unlock();
+ return allowed && !dev_xdp_prog_count(dev);
+}
 
 static struct net_device *fe_bridge_physical(struct net_device *dev,
                                            struct rtl9617c_bridge_frame *frame,u32 priority)
@@ -174,9 +240,14 @@ static unsigned int fe_bridge_forwarded(void *private,struct sk_buff *skb,
  if(!saved || !saved->port || !state->out || saved->epoch!=(u32)atomic_read(&bridge->epoch) ||
     fe_bridge_frame(skb,&packet.output))return NF_ACCEPT;
  physical=fe_bridge_physical(state->out,&packet.output,skb->priority);
- if(!physical || physical->ifindex==saved->ingress)return NF_ACCEPT;
+ if(!physical)return NF_ACCEPT;
+ if(physical->ifindex==saved->ingress &&
+    (state->out!=physical || saved->port!=physical->ifindex || !fe_bridge_hairpin_port(physical) ||
+     saved->tags || packet.output.tags || (saved->protocol!=ETH_P_IP && saved->protocol!=ETH_P_IPV6) ||
+     ether_addr_equal(saved->source,saved->destination)))return NF_ACCEPT;
  brdev=netdev_master_upper_dev_get_rcu(state->out);
- if(!brdev || !netif_is_bridge_master(brdev))return NF_ACCEPT;
+ if(!brdev || !netif_is_bridge_master(brdev) ||
+    (physical->ifindex==saved->ingress && br_vlan_enabled(brdev)))return NF_ACCEPT;
  packet.input=*saved;
  packet.output.port=state->out->ifindex;
  packet.egress=physical->ifindex;
@@ -210,6 +281,7 @@ static bool fe_bridge_ports(struct net *net,unsigned int index,unsigned int ingr
     netdev_master_upper_dev_get(in)!=brdev || netdev_master_upper_dev_get(out)!=brdev ||
     br_port_get_stp_state(in)!=BR_STATE_FORWARDING || br_port_get_stp_state(out)!=BR_STATE_FORWARDING)
   return false;
+ if(in==out && (!fe_bridge_hairpin_port(in) || br_vlan_enabled(brdev)))return false;
  return br_fdb_find_port(brdev,source,vid)==in && br_fdb_find_port(brdev,destination,vid)==out;
 }
 
@@ -228,7 +300,11 @@ static int fe_bridge_learn(struct rtl_fe_bridge *bridge,const struct fe_bridge_p
   return -ENOENT;
  data.input=fe_port(fe,__dev_get_by_index(packet->net,packet->input.ingress));
  data.output=fe_port(fe,outdev);
- if(!data.input || !data.output || data.input==data.output || packet->input.tags>2)return -EOPNOTSUPP;
+ if(!data.input || !data.output || packet->input.tags>2)return -EOPNOTSUPP;
+ if(data.input==data.output && (!data.input->wifi_id || packet->ingress!=packet->egress ||
+    packet->output.port!=packet->egress || !fe_wifi_peer(fe,data.input,packet->input.source) ||
+    !fe_wifi_peer(fe,data.output,packet->input.destination) ||
+    !fe_bridge_hairpin_policy(bridge,packet->net,outdev)))return -EOPNOTSUPP;
  list_for_each_entry(flow,&fe->flows,list)
   if(flow->learned && flow->input==data.input && flow->output==data.output &&
      flow->ethernet_protocol==packet->input.protocol && flow->ingress_session==packet->input.session &&
@@ -413,7 +489,9 @@ static struct rtl_fe_bridge *fe_bridge_start(struct rtl_fe *fe)
   .pf=NFPROTO_BRIDGE,.hooknum=NF_BR_PRE_ROUTING,.priority=INT_MIN};
  bridge->hooks[1]=(struct nf_hook_ops){.hook=fe_bridge_forwarded,.priv=bridge,
   .pf=NFPROTO_BRIDGE,.hooknum=NF_BR_POST_ROUTING,.priority=INT_MAX};
+ mutex_lock(&fe_bridge_policy_lock);
  fe_bridge_owner=bridge;
+ mutex_unlock(&fe_bridge_policy_lock);
  ret=register_pernet_subsys(&bridge->pernet);
  if(ret)goto free;
  ret=register_switchdev_notifier(&bridge->switchdev);
@@ -436,7 +514,10 @@ free:
   put_net(bridge->pending[bridge->read].net);
   bridge->read=(bridge->read+1)%FE_BRIDGE_PENDING;
  }
- fe_bridge_owner=NULL;kfree(bridge);return ERR_PTR(ret);
+ mutex_lock(&fe_bridge_policy_lock);
+ fe_bridge_owner=NULL;
+ mutex_unlock(&fe_bridge_policy_lock);
+ kfree(bridge);return ERR_PTR(ret);
 }
 
 static void fe_bridge_stop(struct rtl_fe_bridge *bridge)
@@ -459,5 +540,8 @@ static void fe_bridge_stop(struct rtl_fe_bridge *bridge)
   put_net(bridge->pending[bridge->read].net);
   bridge->read=(bridge->read+1)%FE_BRIDGE_PENDING;
  }
- fe_bridge_owner=NULL;kfree(bridge);
+ mutex_lock(&fe_bridge_policy_lock);
+ fe_bridge_owner=NULL;
+ mutex_unlock(&fe_bridge_policy_lock);
+ kfree(bridge);
 }
