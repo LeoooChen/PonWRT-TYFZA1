@@ -1,0 +1,45 @@
+--- a/net/ipv4/udp.c
++++ b/net/ipv4/udp.c
+@@ -1388,28 +1388,30 @@
+ 
+ 	rcu_read_lock();
+ 	dst = __sk_dst_check(sk, 0);
+-	if (unlikely(!dst || dst->dev != dev || !(dev->flags & IFF_UP))) {
+-		rcu_read_unlock();
+-		kfree_skb(skb);
+-		return len;
+-	}
++	if (unlikely(!dst || dst->dev != dev || !(dev->flags & IFF_UP)))
++		goto retry;
+ 	neigh = __ipv4_neigh_lookup_noref(dev, (__force u32)daddr);
+ 	if (unlikely(!neigh || !(READ_ONCE(neigh->nud_state) & NUD_CONNECTED) ||
+-		     READ_ONCE(neigh->hh.hh_len) != ETH_HLEN)) {
+-		rcu_read_unlock();
+-		kfree_skb(skb);
+-		return len;
+-	}
++		     READ_ONCE(neigh->hh.hh_len) != ETH_HLEN))
++		goto retry;
+ 	skb->dev = dev;
+ 	if (unlikely(!neigh_hh_push(&neigh->hh, skb))) {
+-		rcu_read_unlock();
+-		return len;
++		/* neigh_hh_push consumed the skb on failure. */
++		skb = NULL;
++		goto retry;
+ 	}
+ 	IP_UPD_PO_STATS(sock_net(sk), IPSTATS_MIB_OUT, framelen);
+ 	UDP_INC_STATS(sock_net(sk), UDP_MIB_OUTDATAGRAMS, false);
+ 	br_local_udp_neigh_xmit(skb);
+ 	rcu_read_unlock();
+ 	return len;
++retry:
++	rcu_read_unlock();
++	kfree_skb(skb);
++	/* Nothing was submitted. Let udp_sendmsg re-resolve the route and
++	 * neighbour using the original datagram, even across multiple iovecs. */
++	iov_iter_revert(&msg->msg_iter, len);
++	return -EAGAIN;
+ }
+ #endif
+ 

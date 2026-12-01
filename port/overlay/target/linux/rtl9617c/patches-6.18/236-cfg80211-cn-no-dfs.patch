@@ -1,0 +1,37 @@
+--- a/net/wireless/reg.c
++++ b/net/wireless/reg.c
+@@ -932,6 +932,7 @@ static int regdb_query_country(const struct fwdb_header *db,
+ 	struct fwdb_collection *coll = (void *)((u8 *)db + ptr);
+ 	struct ieee80211_regdomain *regdom;
+ 	unsigned int i;
++	bool cn_no_dfs = alpha2_equal(country->alpha2, "CN");
+ 
+ 	regdom = kzalloc(struct_size(regdom, reg_rules, coll->n_rules),
+ 			 GFP_KERNEL);
+@@ -941,7 +942,7 @@ static int regdb_query_country(const struct fwdb_header *db,
+ 	regdom->n_reg_rules = coll->n_rules;
+ 	regdom->alpha2[0] = country->alpha2[0];
+ 	regdom->alpha2[1] = country->alpha2[1];
+-	regdom->dfs_region = coll->dfs_region;
++	regdom->dfs_region = cn_no_dfs ? NL80211_DFS_UNSET : coll->dfs_region;
+ 
+ 	for (i = 0; i < regdom->n_reg_rules; i++) {
+ 		__be16 *rules_ptr = (void *)((u8 *)coll + ALIGN(coll->len, 2));
+@@ -961,7 +962,7 @@ static int regdb_query_country(const struct fwdb_header *db,
+ 			rrule->flags |= NL80211_RRF_NO_OFDM;
+ 		if (rule->flags & FWDB_FLAG_NO_OUTDOOR)
+ 			rrule->flags |= NL80211_RRF_NO_OUTDOOR;
+-		if (rule->flags & FWDB_FLAG_DFS)
++		if ((rule->flags & FWDB_FLAG_DFS) && !cn_no_dfs)
+ 			rrule->flags |= NL80211_RRF_DFS;
+ 		if (rule->flags & FWDB_FLAG_NO_IR)
+ 			rrule->flags |= NL80211_RRF_NO_IR;
+@@ -971,7 +972,7 @@ static int regdb_query_country(const struct fwdb_header *db,
+ 		rrule->dfs_cac_ms = 0;
+ 
+ 		/* handle optional data */
+-		if (rule->len >= offsetofend(struct fwdb_rule, cac_timeout))
++		if (!cn_no_dfs && rule->len >= offsetofend(struct fwdb_rule, cac_timeout))
+ 			rrule->dfs_cac_ms =
+ 				1000 * be16_to_cpu(rule->cac_timeout);
+ 		if (rule->len >= offsetofend(struct fwdb_rule, wmm_ptr))

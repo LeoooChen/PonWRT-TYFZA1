@@ -105,7 +105,7 @@ def case(lengths, cap, from_epp=False, hw_rts=False, bandwidth=2, rate=0x100, ob
         observe(u)
     u.emu_start(0xbfc00400, 0x9fc0fff0, count=100000)
     for timeout in range(1, len(lengths) + 1):
-        if not get(mb + 38 * 4):
+        if get(mb + 28 * 4) == len(lengths) and not get(mb + 38 * 4):
             break
         put(bar + 0xc438, timeout * 10001)
         u.emu_start(u.reg_read(UC_MIPS_REG_PC), 0x9fc0fff0, count=100000)

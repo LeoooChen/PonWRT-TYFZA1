@@ -6,7 +6,7 @@
 pe_entry:
     lui $a0, 0
     ori $a0, $a0, 0
-    lui $sp, 0
+    lui $sp, 0x8fc0
     ori $sp, $sp, 0xfff0
     # Clear stale data and instruction lines before attaching radio contexts.
     mfc0 $t0, $20
@@ -43,7 +43,7 @@ pe_entry:
     .word 0x4c880000 # mtc3 t0,register0: instruction start
     ori $t0, $t0, 0x7fff
     .word 0x4c880800 # mtc3 t0,register1: instruction end
-    # Stock DMEM is8KiB. Only the private stack belongs in this window.
+    # Both 28-bit aliases of this 8KiB stack are reserved from DMA by the DT.
     lui $t0, 0x0fff
     ori $t0, $t0, 0xe000
     and $t0, $sp, $t0

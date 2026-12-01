@@ -40,4 +40,5 @@ cp "$OUT/fw_printenv" "$OUT/fw_setenv"
 tar --owner=0 --group=0 --numeric-owner -czf "$OUT/tyfza1-telnet-install.tar.gz" \
     -C "$OUT" kernel.itb rootfs.squashfs install.sh tyfza1-storage.sh ubirsvol fw_env.config fw_printenv fw_setenv
 cp "$PROJECT/COPYING" "$OUT/COPYING"
-(cd "$OUT" && sha256sum sysupgrade.bin tyfza1-telnet-install.tar.gz > SHA256SUMS)
+sh "$PROJECT/scripts/package_apk_bundle.sh" "$TREE" "$OUT"
+(cd "$OUT" && sha256sum sysupgrade.bin tyfza1-telnet-install.tar.gz tyfza1-apk.tar.gz > SHA256SUMS)

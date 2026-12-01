@@ -42,8 +42,8 @@ return view.extend({
 		o.rmempty = false;
 		o.description = '关闭后停止 PON SerDes / MAC 与 OAM/OMCI 控制进程，并下线 pon0。';
 
-		o = s.taboption('link', SelectValue, 'mode', '线路协议');
-		Object.keys(status.modes).forEach(function(mode) { o.value(mode, status.modes[mode], modeHints[mode]); });
+		o = s.taboption('link', form.ListValue, 'mode', '线路协议');
+		Object.keys(status.modes).forEach(function(mode) { o.value(mode, status.modes[mode] + ' · ' + modeHints[mode].split(' · ')[0]); });
 		o.rmempty = false;
 		o.description = '按运营商上联制式选择；上方状态卡片显示驱动当前实际运行的协议，保存并应用后切换。';
 

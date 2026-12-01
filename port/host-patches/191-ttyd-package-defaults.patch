@@ -1,0 +1,20 @@
+--- a/utils/ttyd/Makefile
++++ b/utils/ttyd/Makefile
+@@ -10,7 +10,7 @@
+ 
+ PKG_NAME:=ttyd
+ PKG_VERSION:=1.7.7
+-PKG_RELEASE:=1
++PKG_RELEASE:=2
+ 
+ PKG_SOURCE:=$(PKG_NAME)-$(PKG_VERSION).tar.gz
+ PKG_SOURCE_URL:=https://codeload.github.com/tsl0922/ttyd/tar.gz/$(PKG_VERSION)?
+--- a/utils/ttyd/files/ttyd.config
++++ b/utils/ttyd/files/ttyd.config
+@@ -1,5 +1,6 @@
+ 
+ config ttyd
++	option enable '0'
+ 	option interface '@lan'
+ 	option command '/bin/login'
+ 

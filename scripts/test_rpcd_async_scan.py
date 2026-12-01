@@ -11,7 +11,7 @@ with tempfile.TemporaryDirectory(prefix='rpcd-async-scan-') as directory:
     work = Path(directory)
     archive = next((tree / 'dl').glob('rpcd-*.tar.zst'))
     subprocess.run(['tar', '-xf', str(archive), '--strip-components=1', '-C', str(work)], check=True)
-    for name in ['132-rpcd-scan-pause.patch', '133-rpcd-async-scan.patch']:
+    for name in ['133-rpcd-async-scan.patch']:
         subprocess.run(['patch', '-p1', '--fuzz=0', '-i', str(root / 'port/host-patches' / name)],
                        cwd=work, check=True, stdout=subprocess.DEVNULL)
     text = (work / 'iwinfo.c').read_text()
@@ -46,8 +46,8 @@ static void ubus_send_reply(struct ubus_context *c, struct ubus_request_data *r,
  struct blob_attr *b) { (void)c; assert(r->deferred && blob_pad_len(b)>100000); replies++; }
 static int rpc_iwinfo_open(struct blob_attr *m) { (void)m; return scenario==4 ? UBUS_STATUS_INVALID_ARGUMENT:0; }
 static void rpc_iwinfo_close(void) {}
-static int rpc_iwinfo_scan_run(const char *method, struct blob_attr *m) {
- (void)method; (void)m;
+static int rpc_iwinfo_scan_run(struct blob_attr *m) {
+ (void)m;
  if(scenario==3) { for(;;) pause(); }
  usleep(120000);
  if(scenario==1) return UBUS_STATUS_NO_DATA;
@@ -75,7 +75,7 @@ int main(void) {
   int rv=rpc_iwinfo_scan(&ctx,NULL,&req,"scan",NULL);
   if(scenario==4) {assert(rv==UBUS_STATUS_INVALID_ARGUMENT && !req.deferred);continue;}
   assert(rv==0 && req.deferred && rpc_scan_active);
-  assert(rpc_iwinfo_scan(&ctx,NULL,&req,"scan_pause",NULL)==UBUS_STATUS_UNKNOWN_ERROR);
+  assert(rpc_iwinfo_scan(&ctx,NULL,&req,"scan",NULL)==UBUS_STATUS_UNKNOWN_ERROR);
   pid_t pid=rpc_scan_active->process.pid;
   uloop_timeout_set(&tick,10);uloop_run();uloop_timeout_cancel(&tick);
   assert(completed==1 && !rpc_scan_active && ticks>=5);

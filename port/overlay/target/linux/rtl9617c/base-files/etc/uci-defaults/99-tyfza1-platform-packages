@@ -7,6 +7,9 @@ BEGIN {
 	RS = ""; FS = "\n"
 	split("luci-mod-status luci-mod-network luci-app-package-manager rpcd-mod-iwinfo libiwinfo20230701 wifi-scripts luci-base luci-compat luci-lua-runtime luci-lib-base luci-lib-ip luci-lib-jsonc luci-lib-nixio ucode libucode20230711 ucode-mod-lua", names, " ")
 	for (i in names) required[names[i]] = 1
+	# These image packages carry board-specific fixes. Some have alternative variants.
+	split("base-files apk-mbedtls apk-openssl uclient-fetch libuclient20201210 netifd firewall4 dnsmasq dnsmasq-full uhttpd ttyd wpad-mbedtls", patched, " ")
+	for (i in patched) local_build[patched[i]] = 1
 }
 {
 	name = hash = ""
@@ -14,7 +17,7 @@ BEGIN {
 		if ($i ~ /^P:/) name = substr($i, 3)
 		if ($i ~ /^C:/) hash = substr($i, 3)
 	}
-	if (name in required || name ~ /^ucode-mod-/) {
+	if (name in required || name in local_build || name ~ /^ucode-mod-/) {
 		if (hash == "") exit 1
 		seen[name] = 1
 		print name "><" hash

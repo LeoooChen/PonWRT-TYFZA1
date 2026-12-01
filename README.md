@@ -76,6 +76,7 @@ PON 全制式光口 · 双频 Wi-Fi 6 · 双 PE 硬件加速 · 单镜像双机�
 | :--- | :--- |
 | `sysupgrade.bin` | 原生 U-Boot 首次刷入，或 OpenWrt 后续升级 |
 | `tyfza1-telnet-install.tar.gz` | 从原厂系统通过 Telnet 安装至备用系统槽 |
+| `tyfza1-apk.tar.gz` | 与本版固件匹配的离线 APK 软件源，含内核模块 |
 | `SHA256SUMS` | 发布文件 SHA-256 校验值 |
 
 ### 2. 通过原生 U-Boot 安装（推荐）
@@ -113,6 +114,8 @@ sysupgrade /tmp/sysupgrade.bin
 sysupgrade -n /tmp/sysupgrade.bin
 ```
 
+升级前可在 LuCI 下载配置备份。日常升级保留已有的网络、无线和 ONU 配置。
+
 ## 基础配置
 
 首次登录 **[http://192.168.1.1](http://192.168.1.1/)** 后请先设置管理员密码。主要配置入口如下：
@@ -133,6 +136,8 @@ sysupgrade -n /tmp/sysupgrade.bin
 - **DFS 信道**：选用 5 GHz DFS 信道时，无线会先执行雷达检测（CAC），完成后自动广播 SSID。
 
 ## 软件包管理
+
+v0.9.1-beta 内置 `ip-full`、`dnsmasq-full` 和 `kmod-dummy`。可用 `ip link add dummy0 type dummy` 创建虚拟接口。
 
 固件已配置 OpenWrt 官方 snapshot 软件源及签名公钥，可通过 LuCI **「系统 → 软件包」** 或终端直接安装应用：
 

@@ -202,6 +202,12 @@ int rtl_qm_rx_alloc(struct device *dev, struct rtl_qm_rx *rx)
 		rx->ring_memory = NULL;
 		goto free_payload;
 	}
+	rx->lan_dq_memory = dma_alloc_coherent(dev, RTL_DQ_LAN_BYTES, &rx->lan_dq_dma, GFP_KERNEL);
+	if (!rx->lan_dq_memory) {
+		rtl_qm_rx_free(dev, rx);
+		rx->memory = NULL;
+		return -ENOMEM;
+	}
 	/* CPU EQs publish individual buffer addresses; they need no contiguous pool. */
 	for (unsigned int pool = 0; pool < RTL_QM_PE_POOLS; pool++)
 		for (unsigned int chunk = 0; chunk < RTL_QM_PE_CHUNKS; chunk++) {
@@ -376,7 +382,7 @@ int rtl_qm_rx_start(struct rtl_qm_rx *rx, unsigned int port)
 		writel(0, ni + 0x61e8 + i * 20);
 		writel(0, ni + 0x61ec + i * 20);
 	}
-	static_assert(RTL9617C_WIFI_BID_END <= RTL_QM_MAX_BIDS);
+	static_assert(RTL9617C_WIFI_BID_END + RTL_DQ_BUFFERS <= RTL_QM_MAX_BIDS);
 	for (i = 0; i < RTL_QM_CPU_POOLS; i++) {
 		unsigned int cfg = EQ_CFG + i * 20;
 
@@ -396,7 +402,7 @@ int rtl_qm_rx_start(struct rtl_qm_rx *rx, unsigned int port)
 		writel(0x61008060, ni + cfg + 12);
 		writel(2, ni + cfg + 16);
 	}
-	ret = rtl_qm_deepq_prepare(&dq, lower_32_bits(rx->deepq_dma));
+	ret = rtl_qm_deepq_prepare(&dq, lower_32_bits(rx->deepq_dma), lower_32_bits(rx->lan_dq_dma));
 	if (ret)
 		return ret;
 	writel(EQ_ID | ((EQ_ID + 1) << 4), ni + EQ_PROFILE);
@@ -484,7 +490,7 @@ int rtl_qm_rx_start(struct rtl_qm_rx *rx, unsigned int port)
 	/* Stock aal_l3_te_init starts CB scanning after credit initialization. */
 	writel(readl(ni + CB_CTRL) | BIT(31), ni + CB_CTRL);
 	/* The CB conditions only govern admission when L3 tail-drop is enabled. */
-	writel(readl(ni + 0x9004) | BIT(2), ni + 0x9004);
+	writel(readl(ni + 0x9004) | BIT(2) | BIT(1), ni + 0x9004);
 	/* CRC is stripped by QM; CPU0 dequeue and normal NI input are enabled. */
 	/* Keep the reset EPP wait setting, as the vendor RMW sequence does. */
 	writel(0x8462ff01, ni + ES_CTRL);
@@ -514,6 +520,8 @@ void rtl_qm_rx_free(struct device *dev, struct rtl_qm_rx *rx)
 			if (rx->wifi_memory[pool][chunk])
 				dma_free_coherent(dev, rtl_qm_wifi_chunk_bytes(chunk),
 					rx->wifi_memory[pool][chunk], rx->wifi_dma[pool][chunk]);
+	if (rx->lan_dq_memory)
+		dma_free_coherent(dev, RTL_DQ_LAN_BYTES, rx->lan_dq_memory, rx->lan_dq_dma);
 	dma_free_coherent(dev, RTL_DQ_MEMORY_BYTES, rx->deepq_memory, rx->deepq_dma);
 	dma_free_noncoherent(dev, RTL_QM_RING_BYTES * RTL_QM_VOQS, rx->ring_memory, rx->ring_dma, DMA_FROM_DEVICE);
 	dma_free_noncoherent(dev, RTL_QM_MEMORY_BYTES, rx->memory, rx->memory_dma, DMA_FROM_DEVICE);

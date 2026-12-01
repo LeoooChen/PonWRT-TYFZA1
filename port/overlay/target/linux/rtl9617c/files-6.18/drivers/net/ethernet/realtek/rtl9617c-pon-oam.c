@@ -227,15 +227,17 @@ void rtl_pon_oam_carrier(struct rtl9617c_pon *pon)
 	u32 status = readl(pon->mac + 0x10);
 	bool synced = !(status & BIT(0)) &&
 		(status & (pon->mode == RTL_PON_EPON_1G ? BIT(2) : BIT(1)));
+	u32 available = pon->registered & ~pon->epon_offline_pending;
 	unsigned int i;
 
+	if (!synced)
+		available &= pon->epon_holdover_active;
 	rcu_read_lock();
 	for (i = 0; i < 32; i++) {
 		struct net_device *dev = rcu_dereference(pon->oam_devices[i]);
 
 		if (dev) {
-			if (pon->traffic_enabled && pon->mpcp_enabled &&
-			    (synced || (pon->epon_holdover_active & BIT(i))) && (pon->registered & BIT(i)))
+			if (pon->traffic_enabled && pon->mpcp_enabled && (available & BIT(i)))
 				netif_carrier_on(dev);
 			else
 				netif_carrier_off(dev);
@@ -243,8 +245,7 @@ void rtl_pon_oam_carrier(struct rtl9617c_pon *pon)
 		dev = rcu_dereference(pon->data_devices[i]);
 		if (dev) {
 			if (pon->traffic_enabled && pon->mpcp_enabled && pon->pdc_configured && !pon->pdc_error &&
-			    pon->puc_configured && (synced || (pon->epon_holdover_active & BIT(i))) &&
-			    (pon->registered & BIT(i)))
+			    pon->puc_configured && (available & BIT(i)))
 				netif_carrier_on(dev);
 			else
 				netif_carrier_off(dev);

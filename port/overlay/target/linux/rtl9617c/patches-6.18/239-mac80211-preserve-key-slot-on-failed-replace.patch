@@ -1,0 +1,28 @@
+--- a/net/mac80211/key.c
++++ b/net/mac80211/key.c
+@@ -504,8 +504,14 @@
+ 		if (old->flags & KEY_FLAG_UPLOADED_TO_HARDWARE) {
+ 			ieee80211_key_disable_hw_accel(old);
+ 
+-			if (new)
++			if (new) {
+ 				ret = ieee80211_key_enable_hw_accel(new);
++				if (ret)
++					old->flags |= KEY_FLAG_TAINTED;
++			}
++		} else if (new && (old->flags & KEY_FLAG_TAINTED)) {
++			/* A previous replacement disabled this PTK before failing. */
++			ret = ieee80211_key_enable_hw_accel(new);
+ 		}
+ 	} else {
+ 		if (!new->local->wowlan) {
+@@ -943,7 +949,8 @@
+ 		ieee80211_debugfs_key_add(key);
+ 		ieee80211_key_destroy(old_key, delay_tailroom);
+ 	} else {
+-		ieee80211_key_free(key, delay_tailroom);
++		/* Replacement failed before publishing the new key. */
++		ieee80211_key_destroy(key, delay_tailroom);
+ 	}
+ 
+ 	key = NULL;

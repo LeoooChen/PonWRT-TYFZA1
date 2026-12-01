@@ -68,7 +68,8 @@ struct rtl9617c_pon {
     u32 registered,waiting,serdes_status;int sync_result,serdes_error,mpcp_irq,cleanup_error,policy_error;
     uint64_t epon_epoch,epon_llid_epoch[32];
     u32 epon_crypto_llids,epon_sync_failures;
-    u32 epon_holdover_active,epon_holdover_pending;
+    u32 epon_holdover_active,epon_offline_pending;
+    int epon_holdover_error;
     unsigned int epon_tx_action;
     unsigned long epon_health_at;
     int *tx_disable;

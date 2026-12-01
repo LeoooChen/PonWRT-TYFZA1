@@ -1,0 +1,56 @@
+--- a/src/io_url_wget.c
++++ b/src/io_url_wget.c
+@@ -7,6 +7,9 @@
+  * SPDX-License-Identifier: GPL-2.0-only
+  */
+ 
++#include <string.h>
++#include <stdio.h>
++#include "apk_print.h"
+ #include "apk_io.h"
+ #include "apk_process.h"
+ 
+@@ -14,7 +17,7 @@
+ static bool wget_no_check_certificate;
+ static struct apk_out *wget_out;
+ 
+-struct apk_istream *apk_io_url_istream(const char *url, time_t since)
++static struct apk_istream *wget_stream(const char *url)
+ {
+ 	char *argv[16];
+ 	int i = 0;
+@@ -30,6 +33,34 @@
+ 	argv[i++] = 0;
+ 
+ 	return apk_process_istream(argv, wget_out, "wget");
++}
++
++/* Only mirror the public A53 snapshot feeds shipped by this board. Never
++ * combine bodies, redirect third-party URLs, or retry signature errors. */
++struct apk_istream *apk_io_url_istream(const char *url, time_t since)
++{
++	static const char base[] = "https://downloads.openwrt.org/snapshots/packages/aarch64_cortex-a53/";
++	static const char *const feeds[] = { "base/", "luci/", "packages/", "routing/", "telephony/", "video/" };
++	struct apk_istream *is = wget_stream(url);
++	const char *path, *name;
++	char mirror[512];
++	void *first;
++
++	if (IS_ERR(is) || wget_no_check_certificate || strncmp(url, base, sizeof(base) - 1)) return is;
++	path = url + sizeof(base) - 1;
++	for (size_t i = 0; i < ARRAY_SIZE(feeds); i++) {
++		if (strncmp(path, feeds[i], strlen(feeds[i]))) continue;
++		name = path + strlen(feeds[i]);
++		if (strcmp(name, "packages.adb") && (strlen(name) < 5 || strcmp(name + strlen(name) - 4, ".apk"))) return is;
++		if (strpbrk(name, "/?#%") || strstr(name, "..")) return is;
++		if (snprintf(mirror, sizeof(mirror), "https://mirrors.ustc.edu.cn/openwrt/%s", url + sizeof("https://downloads.openwrt.org/") - 1) >= (int)sizeof(mirror)) return is;
++		first = apk_istream_peek(is, 1);
++		if (!IS_ERR(first) || (PTR_ERR(first) != -ENETUNREACH && PTR_ERR(first) != -APKE_EOF)) return is;
++		apk_istream_close(is);
++		apk_warn(wget_out, "No data from OpenWrt; retrying %s on the USTC HTTPS mirror", path);
++		return wget_stream(mirror);
++	}
++	return is;
+ }
+ 
+ void apk_io_url_check_certificate(bool check_cert)

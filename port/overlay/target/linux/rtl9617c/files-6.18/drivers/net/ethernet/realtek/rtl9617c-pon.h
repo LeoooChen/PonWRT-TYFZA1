@@ -12,6 +12,7 @@
 #include "rtl9617c-mpcp-backoff.h"
 #include "rtl9617c-pon-path.h"
 #include "rtl9617c-xgtc-recovery.h"
+#include "rtl9617c-xgpon-hw.h"
 
 struct rtl_itu_path_state {
 	struct rcu_head rcu;
@@ -117,7 +118,7 @@ struct rtl9617c_pon {
 	u16 epon_tx_action;
 	unsigned long epon_tx_until;
 	int epon_tx_error;
-	u32 epon_holdover_enabled, epon_holdover_pending, epon_holdover_active;
+	u32 epon_holdover_enabled, epon_offline_pending, epon_holdover_active;
 	u16 epon_holdover_ms[32];
 	unsigned long epon_holdover_start[32];
 	int epon_holdover_error;
@@ -171,6 +172,7 @@ struct rtl9617c_pon {
 	u64 xgpon_deactivations;
 	u64 xgpon_irq_count;
 	int xgpon_activation_error;
+	struct rtl_xgpon_omcc_aes xgpon_aes;
 	struct crypto_shash *omci_cmac, *omci_kdf;
 	spinlock_t omci_key_lock;
 	u8 xgpon_kek[16], xgpon_ploam_ik[16], xgpon_encrypted_key[2][16], xgpon_key_name[2][16];

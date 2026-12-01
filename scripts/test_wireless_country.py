@@ -44,7 +44,7 @@ with tempfile.TemporaryDirectory(prefix='wireless-country-') as directory:
                             .replace('/lib/functions/uci-defaults.sh', str(defaults)))
     subprocess.run(shell + [str(board_script)], env=dict(env, CFG=str(board)), check=True)
     data = json.loads(board.read_text())
-    assert data['wlan']['defaults'] == {'country': 'CN'}
+    assert data['wlan']['defaults']['country'] == 'CN'
     assert data['network'] == {'keep': True}
     for phy, band, width in [('phy0', '5G', 160), ('phy1', '2G', 20)]:
         data['wlan'][phy] = {'path': 'platform/' + phy, 'info': {'bands': {
@@ -68,10 +68,12 @@ with tempfile.TemporaryDirectory(prefix='wireless-country-') as directory:
     generated = subprocess.check_output(detect, text=True)
     (config / 'wireless').touch()
     subprocess.run(cli + ['batch'], input=generated, text=True, check=True)
-    for radio in ('radio0', 'radio1'):
+    for radio, band, ssid in [('radio0', '5g', 'PonWRT-5G'), ('radio1', '2g', 'PonWRT-2.4G')]:
         assert get(radio + '.country') == 'CN'
-        assert get('default_' + radio + '.disabled') == '1'
-        assert get('default_' + radio + '.ssid') == 'OpenWrt'
+        assert get(radio + '.band') == band
+        ap = 'default_' + radio + '.'
+        assert [get(ap + k) for k in ('device', 'network', 'mode', 'disabled', 'ssid', 'encryption', 'key')] == [
+            radio, 'lan', 'ap', '0', ssid, 'psk2', '88888888']
     assert get('radio0.htmode') == 'HE80' and get('radio0.channel') == '36'
     assert get('radio1.htmode') == 'HT20' and get('radio1.channel') == '1'
 
@@ -87,7 +89,7 @@ set wireless.radio1.country=DE
 set wireless.default_radio0.ssid=Private-AP
 set wireless.default_radio0.encryption=psk2
 set wireless.default_radio0.key=test-only-passphrase
-set wireless.default_radio0.disabled=0
+set wireless.default_radio0.disabled=1
 set wireless.radio2=wifi-device
 set wireless.radio2.country=00
 set wireless.radio3=wifi-device
@@ -101,7 +103,7 @@ commit wireless
     assert get('radio0.htmode') == 'HE160' and get('radio0.channel') == '44'
     assert get('default_radio0.ssid') == 'Private-AP'
     assert get('default_radio0.key') == 'test-only-passphrase'
-    assert get('default_radio0.encryption') == 'psk2' and get('default_radio0.disabled') == '0'
+    assert get('default_radio0.encryption') == 'psk2' and get('default_radio0.disabled') == '1'
     assert subprocess.check_output(detect, text=True) == ''
     before = (config / 'wireless').read_bytes()
     subprocess.run(shell + [str(migration)], env=env, check=True)

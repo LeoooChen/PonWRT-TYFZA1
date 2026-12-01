@@ -1,0 +1,14 @@
+On a CPU2 sender, keep the bridge drain off CPU3 while the 5 GHz
+radio uses it for the bulk TX descriptor drain.
+
+--- a/net/bridge/br_device.c
++++ b/net/bridge/br_device.c
+@@ -173,6 +173,8 @@
+ 
+ 	if (smp_processor_id() != 2 && cpu_online(2))
+ 		cpu = 2;
++	else if (smp_processor_id() == 2 && cpu_online(1))
++		cpu = 1;
+ 	else
+ 		cpu = smp_processor_id() != 3 && cpu_online(3) ? 3 : 1;
+ 	if (!cpu_online(cpu))

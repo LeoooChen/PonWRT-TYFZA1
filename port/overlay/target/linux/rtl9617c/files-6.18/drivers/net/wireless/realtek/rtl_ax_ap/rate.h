@@ -171,13 +171,6 @@ static inline u8 rtl_ax_ra_rssi_mask(u8 command[16], u8 rssi, u8 previous)
 	return level;
 }
 
-static inline void rtl_ax_ra_watchdog_giltf(u8 command[16], bool rtl8852c, u8 primary)
-{
-	if (rtl8852c && primary <= 49 && (command[0] >> 6) == 3 &&
-	    (command[3] & BIT(3)))
-		command[13] = (command[13] & ~0x70) | 0x10;
-}
-
 /* Actual register/update/watchdog commands use background NHM ratio1..254.
  * 0xff is the factory failed-sample value, not a noisy environment. */
 static inline void rtl_ax_ra_environment(u8 command[16], u8 nhm_ratio)

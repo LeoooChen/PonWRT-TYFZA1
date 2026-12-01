@@ -1,27 +1,52 @@
 --- a/iwinfo.c
 +++ b/iwinfo.c
-@@ -507,9 +507,7 @@
+@@ -17,6 +17,9 @@
+  */
+ 
+ #include <sys/types.h>
++#include <sys/wait.h>
++#include <signal.h>
++#include <unistd.h>
+ #include <ctype.h>
+ #include <dirent.h>
+ #include <libubus.h>
+@@ -374,11 +377,9 @@ rpc_iwinfo_info(struct ubus_context *ctx, struct ubus_object *obj,
  }
  
  static int
 -rpc_iwinfo_scan(struct ubus_context *ctx, struct ubus_object *obj,
 -                struct ubus_request_data *req, const char *method,
 -                struct blob_attr *msg)
-+rpc_iwinfo_scan_run(const char *method, struct blob_attr *msg)
++rpc_iwinfo_scan_run(struct blob_attr *msg)
  {
- 	int i, rv, len = 0, band, mode;
- 	bool restore_failed = false;
-@@ -603,12 +601,119 @@
- 			mode == IWINFO_OPMODE_MASTER);
+-	int i, rv, len, band;
++	int i, rv, len = 0, band;
+ 	void *c, *d, *t;
+ 	char mac[18];
+ 	char res[IWINFO_BUFSIZE];
+@@ -393,7 +394,8 @@ rpc_iwinfo_scan(struct ubus_context *ctx, struct ubus_object *obj,
+ 
+ 	c = blobmsg_open_array(&buf, "results");
+ 
+-	if (!iw->scanlist(ifname, res, &len) && (len > 0))
++	rv = iw->scanlist(ifname, res, &len);
++	if (!rv && (len > 0))
+ 	{
+ 		for (i = 0; i < len; i += sizeof(struct iwinfo_scanlist_entry))
+ 		{
+@@ -460,12 +462,117 @@ rpc_iwinfo_scan(struct ubus_context *ctx, struct ubus_object *obj,
  	}
  
+ 	blobmsg_close_array(&buf, c);
+-
 -	ubus_send_reply(ctx, req, buf.head);
++	if (rv)
++		blobmsg_add_string(&buf, "error", "scan_failed");
  
  	rpc_iwinfo_close();
  
  	return UBUS_STATUS_OK;
- }
-+
++}
 +
 +/* A scan can wait seconds in libiwinfo. Never stall session ACLs or other RPCs. */
 +struct rpc_scan_context {
@@ -76,7 +101,6 @@
 +
 +	scan->timed_out = true;
 +	kill(scan->process.pid, SIGKILL);
-+	/* Reap through the process callback; the pause guard restores the AP. */
 +}
 +
 +static int
@@ -112,7 +136,7 @@
 +	if (!pid) {
 +		uloop_done();
 +		close(ctx->sock.fd);
-+		rv = rpc_iwinfo_scan_run(method, msg);
++		rv = rpc_iwinfo_scan_run(msg);
 +		if (!rv && (fwrite(buf.head, 1, blob_pad_len(buf.head), scan->result) !=
 +		            blob_pad_len(buf.head) || fflush(scan->result)))
 +			rv = UBUS_STATUS_SYSTEM_ERROR;
@@ -127,8 +151,6 @@
 +	uloop_process_add(&scan->process);
 +	uloop_timeout_set(&scan->timeout, 18000);
 +	return UBUS_STATUS_OK;
-+}
-+
+ }
  
  static void
- rpc_iwinfo_add_rateinfo(struct iwinfo_rate_entry *r)

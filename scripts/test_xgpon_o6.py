@@ -16,6 +16,7 @@ model=r'''
 #include <assert.h>
 #include <errno.h>
 #include <stdint.h>
+#include <stddef.h>
 #include <stdbool.h>
 #include <string.h>
 #include <stdio.h>
@@ -42,26 +43,34 @@ typedef uint8_t u8;typedef uint16_t u16;typedef uint32_t u32;typedef uint64_t u6
 #define msleep(n) assert((n)==1)
 #define rtl_pon_serdes_restart_locked(p) (assert((p)->lock && (p)->control_lock),0)
 #define rtl_pon_xgpon_stop_locked(p) ((void)(p))
-#define readl_poll_timeout(p,v,c,d,t) ({v=readl(p);(c)?0:-1;})
+#define readl_poll_timeout(p,v,c,d,t) ({v=readl(p);(c)?0:-ETIMEDOUT;})
+#define to_delayed_work(w) (w)
+#define container_of(p,t,m) ((t*)((char*)(p)-offsetof(t,m)))
+#define time_after_eq(a,b) ((long)((a)-(b))>=0)
 struct net_device {bool carrier;};
-struct work {unsigned int pending;};
+struct work_struct {unsigned int pending;};
 struct rtl9617c_pon {
  int lock,control_lock,mode,omci_key_lock,xgpon_activation_error,serdes_error;
  unsigned char *mac;void *serdes_init,*dev,*top_irq,*tx_disable;
  bool mac_prepared,puc_configured,pdc_configured,xgpon_watchdog_armed,xgpon_rogue_pending;
  bool xgpon_restart_pending;
+ struct rtl_xgpon_omcc_aes xgpon_aes;
+ unsigned int xgpon_restore_tcont[32],xgpon_reset_reason;
+ struct rtl_xgtc_puc_saved xgpon_puc_saved;
+ bool xgpon_restore_pending;unsigned long xgpon_restore_at;
  unsigned int xgpon_health_state;unsigned long xgpon_health_at;
  bool xgpon_enabled,xgpon_omcc_ready,xgpon_key_ready,omci_master_key_valid,itu_paths_ready,xgpon_recover,fe_enabled;
  u32 xgpon_last_irq,xgpon_last_transitions;u64 xgpon_irq_count,xgpon_deactivations,ploam_mic_errors,ploam_rx,itu_line_epoch;
  unsigned int xgpon_key_valid,xgpon_key_state,xgpon_last_state,xgpon_omcc_id;
- u8 xgpon_serial[8];struct net_device *omci_device;struct work xgpon_recovery_work,xgpon_health_work;
+ u8 xgpon_serial[8];struct net_device *omci_device;struct work_struct xgpon_recovery_work,xgpon_health_work;
 };
 static unsigned int invalidated;
 static bool expect_key_reset;
 static unsigned int *mmio;
-static unsigned int upstream[256];static bool fail_usgem;
+static unsigned int upstream[256];static bool fail_usgem;static unsigned int fail_command;
 static unsigned int readl(const void *p){unsigned int v=*(const unsigned int*)p;return p==mmio+0x4618/4 && !fail_usgem?v&~BIT(31):v;}
 static void writel(unsigned int v,void *p){
+ if(p==mmio+0x4618/4 && v==fail_command)fail_usgem=true;
  if(p==mmio+0x4118/4){*(unsigned int*)p&=~v;return;}
  *(unsigned int*)p=v;
  if(p==mmio+0x4618/4 && (v&BIT(31)) && !fail_usgem){
@@ -83,7 +92,9 @@ static void netif_carrier_on(struct net_device *d){d->carrier=true;}
 static void netif_carrier_off(struct net_device *d){d->carrier=false;}
 static int rtl_pon_itu_paths_invalidate(struct rtl9617c_pon *p,enum rtl_pon_mode mode){assert(p->lock && p->mode==mode);p->itu_paths_ready=false;invalidated++;return 0;}
 static void rtl_pon_itu_carrier(struct rtl9617c_pon *p){(void)p;}
-static void schedule_delayed_work(struct work *w,unsigned int delay){assert(delay==0);w->pending++;}
+static void schedule_delayed_work(struct work_struct *w,unsigned int delay){assert(delay==0 || delay==HZ || delay==10);w->pending++;}
+#define rtl_xgpon_health_check(p,s) 0U
+#define rtl_xgpon_mac_restart_locked(p,phy) (assert(0),0)
 '''
 cases=r'''
 int main(void){
@@ -199,14 +210,30 @@ int main(void){
   rtl_pon_xgpon_irq(&pon);
   for(unsigned int i=0;i<8;i++)assert(upstream[i]==(BIT(17)|BIT(16)|17));
   assert(upstream[8]==0x71234 && !regs[0x4118/4] && omci.carrier);
-  regs[0x4118/4]=BIT(5);fail_usgem=true;rtl_pon_xgpon_irq(&pon);fail_usgem=false;
-  assert(pon.xgpon_activation_error==-1 && !pon.xgpon_omcc_ready && !omci.carrier);
+  regs[0x4d30/4]=4;rtl_pon_xgpon_irq(&pon);assert(!omci.carrier && pon.xgpon_omcc_ready);
+  regs[0x4d30/4]=3;regs[0x4118/4]=BIT(5);fail_command=0xc0000003U;rtl_pon_xgpon_irq(&pon);
+  assert(pon.xgpon_aes.error==-ETIMEDOUT && !pon.xgpon_omcc_ready && !omci.carrier);
+  assert(!(upstream[0]&BIT(17)) && (upstream[3]&BIT(17)));
+  pon.lock=0;rtl_pon_xgpon_health(&pon.xgpon_health_work);
+  assert(pon.xgpon_aes.error==-ETIMEDOUT && !omci.carrier);
+  fail_command=0;fail_usgem=false;pon.xgpon_activation_error=-EBUSY;
+  rtl_pon_xgpon_health(&pon.xgpon_health_work);
+  assert(!pon.xgpon_aes.error && pon.xgpon_activation_error==-EBUSY && pon.xgpon_omcc_ready && omci.carrier);
+  for(unsigned int i=0;i<8;i++)assert(upstream[i]==(BIT(16)|17));
+  assert(upstream[8]==0x71234);
+  pon.lock=1;regs[0x4118/4]=BIT(5);fail_usgem=true;rtl_pon_xgpon_irq(&pon);
+  regs[0x4118/4]=BIT(5);rtl_pon_xgpon_irq(&pon);fail_usgem=false;pon.lock=0;
+  rtl_pon_xgpon_health(&pon.xgpon_health_work);
+  assert(!pon.xgpon_aes.error && omci.carrier && !(upstream[0]&BIT(17)));
+  pon.lock=1;regs[0x4118/4]=BIT(5);fail_usgem=true;rtl_pon_xgpon_irq(&pon);fail_usgem=false;
+  regs[0x4d28/4]=regs[0x4d2c/4]=BIT(11);regs[0x4d30/4]=2;rtl_pon_xgpon_irq(&pon);
+  assert(!pon.xgpon_aes.error && !pon.xgpon_omcc_ready && !omci.carrier);
  }
  puts("Actual XGTC IRQ: O6/session/laser handling, enabled DSFP OMCC AES handoff, preserved business GEMs and failed table-update carrier removal passed");
 }
 '''
 with tempfile.TemporaryDirectory(prefix='xgtc-o6-',dir=root/'artifacts') as temp:
  work=Path(temp);c=work/'test.c';binary=work/'test'
- c.write_text(model+''.join(function(n) for n in ('rtl_xgpon_read','rtl_xgpon_write','rtl_xgpon_indirect','rtl_pon_xgpon_activation_locked','rtl_pon_xgpon_irq'))+cases)
+ c.write_text(model+''.join(function(n) for n in ('rtl_xgpon_read','rtl_xgpon_write','rtl_xgpon_indirect','rtl_pon_xgpon_activation_locked','rtl_xgpon_update_omcc_aes','rtl_pon_xgpon_health','rtl_pon_xgpon_irq'))+cases)
  subprocess.run(['cc','-O1','-g','-Wall','-Wextra','-Werror','-Wno-sign-compare','-fsanitize=address,undefined','-fno-sanitize-recover=all','-I',str(drivers),str(c),'-o',str(binary)],check=True)
  subprocess.run([str(binary)],check=True)

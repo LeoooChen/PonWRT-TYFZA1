@@ -1,0 +1,14 @@
+--- a/uclient-fetch.c
++++ b/uclient-fetch.c
+@@ -952,7 +952,10 @@
+ 		/* no error received, we can enter main loop */
+ 		uloop_run();
+ 	} else {
+-		fprintf(stderr, "Failed to send request: %s\n", strerror(rc));
++		if (rc == UCLIENT_ERROR_CONNECT)
++			fprintf(stderr, "Cannot connect to %s; check DNS, route and proxy settings\n", cl->url->host);
++		else
++			fprintf(stderr, "Failed to send request: %s\n", strerror(rc));
+ 		error_ret = 4;
+ 		goto out;
+ 	}

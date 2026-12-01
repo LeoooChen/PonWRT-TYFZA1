@@ -155,52 +155,58 @@ static u32 rtl_mpcp_holdover(struct rtl9617c_pon *pon, u32 registered)
 	u32 status = readl(pon->mac + 0x10);
 	bool synced = !(status & BIT(0)) &&
 		(status & (pon->mode == RTL_PON_EPON_1G ? BIT(2) : BIT(1)));
+	u32 affected = registered;
 	unsigned long delay = MAX_JIFFY_OFFSET;
 	unsigned long now = jiffies;
 	unsigned int channel;
 	int error = 0;
 
-	pon->epon_holdover_active = 0;
-	pon->epon_holdover_pending &= registered;
-	if (synced || !pon->mpcp_enabled) {
-		pon->epon_holdover_pending = 0;
-		cancel_delayed_work(&pon->epon_holdover_work);
-		return registered;
-	}
+	if (!pon->mpcp_enabled)
+		affected = 0;
+	else if (synced)
+		affected &= pon->epon_offline_pending;
+	pon->epon_holdover_active &= affected;
+	pon->epon_offline_pending &= affected;
 	for (channel = 0; channel < pon->llid_count; channel++) {
-		unsigned long until;
+		u32 bit = BIT(channel);
 		int ret;
 
-		if (!(registered & BIT(channel)))
+		if (!(affected & bit))
 			continue;
-		if (!(pon->epon_holdover_pending & BIT(channel))) {
-			pon->epon_holdover_start[channel] = now;
-			pon->epon_holdover_pending |= BIT(channel);
-		}
-		until = pon->epon_holdover_start[channel];
-		if (pon->epon_holdover_enabled & BIT(channel))
-			until += msecs_to_jiffies(pon->epon_holdover_ms[channel]);
-		if (time_before(now, until)) {
-			pon->epon_holdover_active |= BIT(channel);
-			delay = min(delay, until - now);
-			continue;
+		if (!(pon->epon_offline_pending & bit)) {
+			unsigned long until;
+
+			if (!(pon->epon_holdover_active & bit))
+				pon->epon_holdover_start[channel] = now;
+			until = pon->epon_holdover_start[channel];
+			if (pon->epon_holdover_enabled & bit)
+				until += msecs_to_jiffies(pon->epon_holdover_ms[channel]);
+			if (time_before(now, until)) {
+				pon->epon_holdover_active |= bit;
+				delay = min(delay, until - now);
+				continue;
+			}
+			pon->epon_holdover_active &= ~bit;
+			pon->epon_offline_pending |= bit;
 		}
 		/* Stock Holdover expiry reaches llid_entry_set(enable=0), whose
 		 * AAL asserts this per-MAC offline bit before deleting the LLID. */
-		rtl_pon_update(pon->mac + OFFLINE, BIT(channel), BIT(channel));
+		rtl_pon_update(pon->mac + OFFLINE, bit, bit);
 		ret = readl_poll_timeout(pon->mac + REGISTER_STATUS, status,
-			!(status & BIT(channel)), 1, 10000);
+			!(status & bit), 1, 10000);
 		if (ret) {
 			error = ret;
 			dev_err_ratelimited(pon->dev, "EPON holdover LLID%u offline failed: %d\n", channel, ret);
 			delay = min(delay, (unsigned long)HZ);
 		} else {
-			registered &= ~BIT(channel);
-			pon->epon_holdover_pending &= ~BIT(channel);
+			registered &= ~bit;
+			pon->epon_offline_pending &= ~bit;
 		}
 	}
-	if (pon->epon_holdover_pending)
+	if (pon->epon_holdover_active || pon->epon_offline_pending)
 		mod_delayed_work(system_wq, &pon->epon_holdover_work, delay);
+	else
+		cancel_delayed_work(&pon->epon_holdover_work);
 	pon->epon_holdover_error = error;
 	return registered;
 }
@@ -433,7 +439,8 @@ int rtl_pon_mpcp_stop_locked(struct rtl9617c_pon *pon)
 	}
 	pon->mpcp_enabled = false;
 	pon->epon_holdover_active = 0;
-	pon->epon_holdover_pending = 0;
+	pon->epon_offline_pending = 0;
+	pon->epon_holdover_error = 0;
 	pon->backoff.active = 0;
 	if (!rtl_pon_mode_is_epon(pon->mode)) {
 		mutex_unlock(&pon->lock);

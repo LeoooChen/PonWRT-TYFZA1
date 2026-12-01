@@ -1,0 +1,199 @@
+--- a/applications/luci-app-package-manager/htdocs/luci-static/resources/view/package-manager.js
++++ b/applications/luci-app-package-manager/htdocs/luci-static/resources/view/package-manager.js
+@@ -742,11 +742,49 @@
+ 	display();
+ }
+ 
++const immortalFeedTool = '/usr/sbin/tyfza1-immortalwrt';
++let immortalFeedState;
++
++function immortalInstallName(name) {
++	const pkg = packages.available.pkgs[name];
++	const repos = pkg && Array.isArray(pkg.repositories)
++		? pkg.repositories.filter(repo => repo !== 'lib/apk/db/installed') : [];
++	return immortalFeedState === 'enabled' && repos.length && repos.every(repo =>
++		/^https:\/\/downloads\.immortalwrt\.org\/snapshots\/packages\/aarch64_cortex-a53\/(base|packages|luci|routing|telephony)\/packages\.adb$/.test(repo))
++		? name + '@immortal' : name;
++}
++
++function handleImmortalFeed() {
++	const enabled = immortalFeedState === 'enabled';
++	ui.showModal(_('ImmortalWrt repositories'), [
++		E('p', {}, enabled ? _('ImmortalWrt userspace repositories are enabled.') : _('Enable the signed ImmortalWrt userspace repositories for additional applications.')),
++		E('p', {}, _('OpenWrt remains the default. You can request a package with name@immortal. Kernel modules must come from the matching firmware build.')),
++		E('div', { 'class': 'button-row' }, [
++			E('button', { 'class': 'btn', 'click': ui.hideModal }, _('Cancel')), ' ',
++			E('button', { 'class': 'btn cbi-button-action', 'disabled': isReadonlyView,
++				'data-command': 'update', 'click': function(ev) {
++					const button = ev.currentTarget;
++					button.disabled = true;
++					return fs.exec(immortalFeedTool, [ enabled ? 'disable' : 'enable' ]).then(function(res) {
++						if (res.code !== 0) throw new Error(res.stderr || _('Unable to change repositories.'));
++						immortalFeedState = enabled ? 'disabled' : 'enabled';
++						ui.hideModal();
++						return handlePkg({ target: button });
++					}).catch(function(err) {
++						button.disabled = false;
++						ui.addNotification(null, E('p', {}, err.message));
++					});
++				} }, enabled ? _('Disable and refresh lists') : _('Enable and refresh lists'))
++		])
++	]);
++}
++
+ function handleInstall(ev)
+ {
+ 	const name = ev.target.getAttribute('data-package');
+ 	const installcmd = ev.target.getAttribute('data-action');
+ 	const pkg = packages.available.pkgs[name];
++	const installName = installcmd === 'install' ? immortalInstallName(name) : name;
+ 	const depcache = {};
+ 	let size;
+ 
+@@ -803,7 +841,8 @@
+ 
+ 		if (i18n_filter) {
+ 			for (let pkgname in packages.available.pkgs)
+-				if (pkgname !== pkg.name && pkgname.match(i18n_filter))
++				if (pkgname !== pkg.name && pkgname.match(i18n_filter) &&
++				    (installName !== name || immortalInstallName(pkgname) === pkgname))
+ 					i18n_packages.push(pkgname);
+ 
+ 			const i18ncache = {};
+@@ -857,7 +896,7 @@
+ 						'id': 'i18ninstall-cb',
+ 						'type': 'checkbox',
+ 						'name': 'i18ninstall',
+-						'data-packages': i18n_packages.join(' '),
++						'data-packages': i18n_packages.map(immortalInstallName).join(' '),
+ 						'disabled': isReadonlyView,
+ 						'checked': true
+ 					}), ' ',
+@@ -886,18 +925,19 @@
+ 			' ',
+ 			E('div', {
+ 				'data-command': installcmd,
+-				'data-package': name,
++				'data-package': installName,
+ 				'class': 'btn cbi-button-action',
+ 				'click': handlePkg,
+ 				'disabled': isReadonlyView
+-			}, _('Install'))
++			}, installName !== name ? _('Install with ImmortalWrt') : _('Install'))
+ 		])
+ 	]);
+ }
+ 
+ function handleManualInstall(ev)
+ {
+-	const name_or_url = document.querySelector('input[name="install"]').value;
++	const name_or_url = document.querySelector('input[name="install"]').value.trim();
++	const lookup = immortalFeedState === 'enabled' ? name_or_url.replace(/@immortal$/, '') : name_or_url;
+ 	let install = E('div', {
+ 			'class': 'btn cbi-button-action',
+ 			'data-command': 'install',
+@@ -915,7 +955,7 @@
+ 	else if (name_or_url.indexOf('/') !== -1) {
+ 		warning = E('p', {}, _('Installing packages from untrusted sources is a potential security risk! Really attempt to install <em>%h</em>?').format(name_or_url));
+ 	}
+-	else if (!packages.available.providers[name_or_url]) {
++	else if (!Object.hasOwn(packages.available.providers, lookup)) {
+ 		warning = E('p', {}, _('The package <em>%h</em> is not available in any configured repository.').format(name_or_url));
+ 		install = '';
+ 	}
+@@ -1188,7 +1228,8 @@
+ 	return Promise.all([
+ 		callMountPoints(),
+ 		fs.exec_direct('/usr/libexec/package-manager-call', [ 'list-available' ]),
+-		fs.exec_direct('/usr/libexec/package-manager-call', [ 'list-installed' ])
++		fs.exec_direct('/usr/libexec/package-manager-call', [ 'list-installed' ]),
++		L.hasSystemFeature('apk') ? fs.exec(immortalFeedTool, [ 'status' ]).then(res => res.code === 0 ? res.stdout.trim() : null).catch(() => null) : null
+ 	]);
+ }
+ 
+@@ -1208,6 +1249,7 @@
+ 		pg.firstElementChild.style.width = Math.floor(mount.size ? (100 / mount.size) * (mount.size - mount.free) : 100) + '%';
+ 		pg.setAttribute('title', _('%s used (%1024mB used of %1024mB, %1024mB free)').format(pg.firstElementChild.style.width, mount.size - mount.free, mount.size, mount.free));
+ 
++		immortalFeedState = data[3];
+ 		parsePackageData(data[1], packages.available);
+ 		parsePackageData(data[2], packages.installed);
+ 
+@@ -1236,6 +1278,7 @@
+ 	},
+ 
+ 	render(listData) {
++		immortalFeedState = listData[3];
+ 		const query = decodeURIComponent(L.toArray(location.search.match(/\bquery=([^=]+)\b/))[1] || '');
+ 
+ 		const view = E([], [
+@@ -1278,7 +1321,8 @@
+ 					E('span', { 'class': 'control-group' }, [
+ 						E('button', { 'class': 'btn cbi-button-positive', 'data-command': 'update', 'click': handlePkg, 'disabled': isReadonlyView }, [ _('Update lists…') ]), ' ',
+ 						E('button', { 'class': 'btn cbi-button-action', 'click': handleUpload, 'disabled': isReadonlyView }, [ _('Upload Package…') ]), ' ',
+-						E('button', { 'class': 'btn cbi-button-neutral', 'click': handleConfig }, [ _('Configure %s').format(L.hasSystemFeature('apk') ? 'apk' : 'opkg') ])
++						E('button', { 'class': 'btn cbi-button-neutral', 'click': handleConfig }, [ _('Configure %s').format(L.hasSystemFeature('apk') ? 'apk' : 'opkg') ]), ' ',
++						immortalFeedState ? E('button', { 'class': 'btn cbi-button-neutral', 'click': handleImmortalFeed, 'disabled': isReadonlyView }, _('ImmortalWrt repositories')) : ''
+ 					])
+ 				]),
+ 
+--- a/applications/luci-app-package-manager/po/zh_Hans/package-manager.po
++++ b/applications/luci-app-package-manager/po/zh_Hans/package-manager.po
+@@ -17,6 +17,30 @@
+ "Plural-Forms: nplurals=1; plural=0;\n"
+ "X-Generator: Weblate 2026.10.dev0\n"
+ 
++msgid "ImmortalWrt repositories"
++msgstr "ImmortalWrt 软件源"
++
++msgid "ImmortalWrt userspace repositories are enabled."
++msgstr "已启用 ImmortalWrt 用户态软件源。"
++
++msgid "Enable the signed ImmortalWrt userspace repositories for additional applications."
++msgstr "启用后可安装 ImmortalWrt 软件源中的应用，并校验其官方签名。"
++
++msgid "OpenWrt remains the default. You can request a package with name@immortal. Kernel modules must come from the matching firmware build."
++msgstr "默认仍使用 OpenWrt 软件源。可输入「包名@immortal」允许从 ImmortalWrt 安装；内核模块仍需使用与固件同次构建的软件包。"
++
++msgid "Unable to change repositories."
++msgstr "无法更改软件源。"
++
++msgid "Disable and refresh lists"
++msgstr "停用并更新列表"
++
++msgid "Enable and refresh lists"
++msgstr "启用并更新列表"
++
++msgid "Install with ImmortalWrt"
++msgstr "使用 ImmortalWrt 源安装"
++
+ #: applications/luci-app-package-manager/htdocs/luci-static/resources/view/package-manager.js:943
+ #: applications/luci-app-package-manager/htdocs/luci-static/resources/view/package-manager.js:1008
+ #: applications/luci-app-package-manager/htdocs/luci-static/resources/view/package-manager.js:1022
+--- a/applications/luci-app-package-manager/root/usr/share/rpcd/acl.d/luci-app-package-manager.json
++++ b/applications/luci-app-package-manager/root/usr/share/rpcd/acl.d/luci-app-package-manager.json
+@@ -5,6 +5,7 @@
+ 			"cgi-io": [ "exec" ],
+ 			"file": {
+ 				"/usr/libexec/package-manager-call list-installed": [ "exec" ],
++				"/usr/sbin/tyfza1-immortalwrt status": [ "exec" ],
+ 				"/usr/libexec/package-manager-call list-available": [ "exec" ],
+ 				"/etc/opkg.conf": [ "read" ],
+ 				"/etc/opkg/*.conf": [ "read" ],
+@@ -13,6 +14,7 @@
+ 				"/etc/apk/repositories.d/customfeeds.list": [ "read" ]
+ 			},
+ 			"ubus": {
++				"file": [ "exec" ],
+ 				"luci": [ "getMountPoints" ]
+ 			}
+ 		},
+@@ -22,6 +24,8 @@
+ 				"/usr/libexec/package-manager-call install *": [ "exec" ],
+ 				"/usr/libexec/package-manager-call remove *": [ "exec" ],
+ 				"/usr/libexec/package-manager-call update": [ "exec" ],
++				"/usr/sbin/tyfza1-immortalwrt enable": [ "exec" ],
++				"/usr/sbin/tyfza1-immortalwrt disable": [ "exec" ],
+ 				"/usr/libexec/package-manager-call upgrade": [ "exec" ],
+ 				"/usr/libexec/package-manager-call upgrade *": [ "exec" ],
+ 				"/etc/opkg.conf": [ "write" ],

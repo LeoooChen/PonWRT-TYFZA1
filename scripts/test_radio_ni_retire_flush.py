@@ -46,12 +46,12 @@ static void rtl_ax_store32(void *p,u32 v) {memcpy(p,&v,4);}
 struct net_device {int unused;};
 struct pci_dev {void *radio;};
 struct rtl_ax_tx {
- bool pe_active,paused,peer_authorized[128],peer_offloaded[128];
+ bool running,pe_active,paused,peer_authorized[128],peer_offloaded[128];
  unsigned occupied,ni_reports,ni_failed;
  struct pci_dev *pdev;
  void *rx;
  struct {void *memory;} pe;
- struct {bool active,retire_quiescing,route_peers[128];u8 retire_macid;void *vp,*regs;struct net_device *route_dev;
+ struct {bool active,retire_quiescing,retire_keep_rx,route_peers[128];u8 retire_macid;void *vp,*regs;struct net_device *route_dev;
   unsigned route_macid,route_tim[128];int ps_work,cpu;} ni;
 };
 struct rtl_ax_ap {struct rtl_ax_tx *tx;};
@@ -199,7 +199,16 @@ int main(void) {
    assert(rtl_ax_tx_ni_retire_peer(&tx,2)==-EAGAIN);
    assert(withdrawn[2] && !get_unaligned_le32(memory+0x11a08));
    assert(get_unaligned_le32(memory+0x20f8)==1 && tx.ni.route_peers[2]);
-   withhold_rpq=withhold_fence=false;tick();
+   assert(rtl_ax_tx_ni_retire_key(&tx,2)==-EAGAIN);
+   assert(tx.ni.retire_macid==1 && tx.ni.retire_quiescing && tx.ni.route_peers[1]);
+   withhold_rpq=withhold_fence=false;
+   if (failure==2) {
+    /* RPQ clears during the synchronous key change, before cleanup work runs. */
+    assert(!rtl_ax_tx_ni_retire_key(&tx,2));
+    assert(!tx.ni.retire_quiescing && !tx.ni.route_peers[1] && !tx.ni.route_peers[2]);
+    continue;
+   }
+   tick();
    assert(!rtl_ax_tx_ni_retire_peer(&tx,1));
    assert(!tx.ni.retire_quiescing && !tx.ni.route_peers[1]);
    /* The second peer remains withdrawn and can retire after the first. */
@@ -245,7 +254,7 @@ int main(void) {
  }
 
  /* BA timeout -> station removal, including an RX-only companion. */
- for(unsigned other=0;other<3;other++) {
+ for(unsigned other=0;other<4;other++) {
   u8 memory[0x80000]={0};struct net_device dev={0};struct pci_dev pdev={0};
   struct rtl_ax_tx tx={.pe_active=true,.pe={memory},.pdev=&pdev};
   struct rtl_ax_ap radio={.tx=&tx};pdev.radio=&radio;current=&tx;
@@ -255,11 +264,20 @@ int main(void) {
   release_calls=drop_calls=pause_calls=poll_calls=published=0;
   tx.ni.active=true;tx.ni.route_dev=&dev;tx.ni.route_macid=1;tx.ni.regs=registers;tx.ni.vp=registers;tx.ni.cpu=3;
   tx.ni.route_peers[1]=tx.peer_offloaded[1]=rx_active[1]=true;
-  rx_active[2]=other!=0;tx.ni.route_peers[2]=other==2;
-  if(other==2){registers[0x7060/4]=24;registers[0x707c/4]=8;put_unaligned_le32(32760,memory+EPP_CONSUMERS+28);}
+  rx_active[2]=other!=0;tx.ni.route_peers[2]=other>=2;
+  if(other>=2){registers[0x7060/4]=24;registers[0x707c/4]=8;put_unaligned_le32(32760,memory+EPP_CONSUMERS+28);}
   memory[0xe408]=1;memory[0xe410]=2;put_unaligned_le32(1,memory+0x11a04);put_unaligned_le32(other!=0,memory+0x11a08);
   pending[1]=8;tick();assert(rtl_ax_tx_ni_retire_ba(&tx,1)==-ETIMEDOUT);
   assert(tx.ni.retire_quiescing && tx.ni.retire_macid==1 && rx_active[1]);
+  if (other==3) {
+   /* A key change on peer 2 may finish peer 1's BA fence, retaining its RX. */
+   withhold_rpq=false;
+   assert(!rtl_ax_tx_ni_retire_key(&tx,2));
+   assert(tx.ni.active && !tx.ni.retire_quiescing && !tx.ni.route_peers[1] && !tx.ni.route_peers[2]);
+   assert(rx_active[1] && tx.peer_offloaded[1] && !rx_retired[1]);
+   assert(!rx_active[2] && !tx.peer_offloaded[2] && rx_retired[2]);
+   continue;
+  }
   unsigned drops=drop_calls,pauses=pause_calls,polls=poll_calls;
   for(unsigned n=0;n<100;n++)assert(rtl_ax_tx_ni_retire_peer(&tx,1)==-EAGAIN);
   assert(!rx_active[1] && pending[1]==8 && drop_calls==drops && pause_calls==pauses && poll_calls==polls);
@@ -306,9 +324,9 @@ drop = function(pci, 'rtl_ax_mac_drop_peer') if 'int rtl_ax_mac_drop_peer(' in p
 with tempfile.TemporaryDirectory(prefix='ni-retire-flush-') as directory:
     source, binary = Path(directory) / 'test.c', Path(directory) / 'test'
     source.write_text(common + function((driver / 'role.h').read_text(), 'rtl_ax_station_drop') + drop +
-                      function(ni, 'rtl_ax_tx_ni_route') + function(ni, 'ni_peer_fence') + function(ni, 'ni_peer_idle') +
+                      function(ni, 'ni_runtime_pause') + function(ni, 'rtl_ax_tx_ni_route') + function(ni, 'ni_peer_fence') + function(ni, 'ni_peer_idle') +
                       function(ni, 'ni_retire_peer') + function(ni, 'rtl_ax_tx_ni_retire_peer') +
-                      function(ni, 'rtl_ax_tx_ni_retire_ba') + function(ni, 'rtl_ax_tx_ni_peer') +
+                      function(ni, 'rtl_ax_tx_ni_retire_key') + function(ni, 'rtl_ax_tx_ni_retire_ba') + function(ni, 'rtl_ax_tx_ni_peer') +
                       function(ni, 'rtl_ax_tx_ni_cleanup') + test)
     subprocess.run(['cc', '-std=gnu11', '-Wall', '-Wextra', '-Werror', '-Wno-unused-function',
                     '-fsanitize=address,undefined', '-I'+str(root/'port/overlay/target/linux/rtl9617c/files-6.18/drivers/net/wireless/realtek/rtl_ax_ap'), str(source), '-o', str(binary)], check=True)

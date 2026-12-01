@@ -1,0 +1,37 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+set -eu
+store=/usr/share/tyfza1/immortalwrt
+key=/etc/apk/keys/tyfza1-immortalwrt.pem
+list=/etc/apk/repositories.d/tyfza1-immortalwrt.list
+
+# Only manage our own links; never replace a user's key or repository file.
+check_link() {
+	if [ -e "$1" ] || [ -L "$1" ]; then
+		[ "$(readlink "$1")" = "$2" ] || { echo "Unmanaged file: $1" >&2; return 1; }
+	fi
+}
+check_link "$key" "$store/immortalwrt-snapshots.pem"
+check_link "$list" "$store/feeds.list"
+case "${1:-}" in
+	status)
+		if [ -f "$key" ] && [ -f "$list" ]; then echo enabled
+		elif [ -L "$key" ] || [ -L "$list" ]; then echo incomplete
+		else echo disabled; fi ;;
+	enable)
+		test -s "$store/immortalwrt-snapshots.pem" && test -s "$store/feeds.list" || exit 1
+		if [ ! -L "$key" ]; then
+			ln -s "$store/immortalwrt-snapshots.pem" "$key"
+			trap 'rm -f "$key"' EXIT
+		fi
+		[ -L "$list" ] || ln -s "$store/feeds.list" "$list"
+		trap - EXIT ;;
+	disable)
+		if [ -L "$list" ] && grep -Eq '@immortal([<>=~]|$)' /etc/apk/world; then
+			echo '请先移除或改用其他源安装以下包，再停用 ImmortalWrt 软件源：' >&2
+			grep -E '@immortal([<>=~]|$)' /etc/apk/world >&2
+			exit 1
+		fi
+		rm -f "$list" && rm -f "$key" ;;
+	*) echo 'Usage: tyfza1-immortalwrt {status|enable|disable}' >&2; exit 2 ;;
+esac

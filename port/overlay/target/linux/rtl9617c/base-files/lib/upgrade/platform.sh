@@ -1,10 +1,36 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0-only
 REQUIRE_IMAGE_METADATA=1
-RAMFS_COPY_BIN='fw_printenv fw_setenv fwtool jsonfilter'
+RAMFS_COPY_BIN='fw_printenv fw_setenv fwtool jsonfilter cmp'
 RAMFS_COPY_DATA='/etc/fw_env.config /usr/share/tyfza1/overlay-seed.ubifs.gz'
 CI_UBIPART=ubi_device
 . /lib/upgrade/tyfza1-storage.sh
+
+platform_check_backup() (
+	set -o pipefail
+	[ -s "$1" ] && gzip -t "$1" && tar tzf "$1" | awk 'NF { found=1 } END { exit !found }' && return 0
+	echo 'Missing, empty or damaged configuration backup; refusing to flash.' >&2
+	return 1
+)
+
+# procd supplies the requested archive path. Preserve it in RAM until the
+# new data volume has been unmounted and its saved copy read back successfully.
+nand_do_restore_config() (
+	local archive="${UPGRADE_BACKUP:-/tmp/sysupgrade.tgz}" ubidev volume dir=/tmp/tyfza1-new-overlay
+	[ -n "${UPGRADE_BACKUP:-}" ] || [ -f "$archive" ] || return 0
+	platform_check_backup "$archive" || return 1
+	ubidev=$(nand_find_ubi "$CI_UBIPART") && [ -n "$ubidev" ] || return 1
+	volume=$(nand_find_volume "$ubidev" rootfs_data) && [ -n "$volume" ] || return 1
+	mkdir -p "$dir" && mount -t ubifs "/dev/$volume" "$dir" || return 1
+	trap 'umount "$dir"; rmdir "$dir"' EXIT
+	cp "$archive" "$dir/.sysupgrade.tmp" && chmod 600 "$dir/.sysupgrade.tmp" &&
+		mv "$dir/.sysupgrade.tmp" "$dir/$BACKUP_FILE" && umount "$dir" || return 1
+	trap 'rmdir "$dir"' EXIT
+	mount -t ubifs -o ro "/dev/$volume" "$dir" || return 1
+	trap 'umount "$dir"; rmdir "$dir"' EXIT
+	cmp -s "$archive" "$dir/$BACKUP_FILE" || return 1
+	echo 'Configuration backup verified on rootfs_data.'
+)
 
 tyfza1_check_sizes() {
 	local slot
@@ -67,6 +93,9 @@ platform_check_image() {
 # Keep the OEM kernel/root volume IDs required by the signed FIT boot script.
 nand_upgrade_prepare_ubi() {
 	[ "$2" = squashfs ] || return 1
+	if [ -n "${UPGRADE_BACKUP:-}" ] || [ -f /tmp/sysupgrade.tgz ]; then
+		platform_check_backup "${UPGRADE_BACKUP:-/tmp/sysupgrade.tgz}" || return 1
+	fi
 	tyfza1_check_sizes "$1" "$3" || return 1
 	local ubidev=$(nand_find_ubi "$CI_UBIPART")
 	local rootvol=$(nand_find_volume "$ubidev" "$CI_ROOTPART")

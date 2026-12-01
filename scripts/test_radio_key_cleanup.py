@@ -75,6 +75,7 @@ static unsigned find_first_zero_bit(bool *p,unsigned n){unsigned i;for(i=0;i<n&&
 static bool rtl_ax_tx_key_pending(int tx,unsigned index){(void)tx;assert(index<128);return fail(FLUSH)!=0;}
 static int rtl_ax_tx_flush_key(int tx,unsigned index){(void)tx;assert(index<128);return fail(FLUSH);}
 static int rtl_ax_tx_ni_retire_peer(int tx,unsigned id){(void)tx;assert(id<128);return fail(RETIRE);}
+#define rtl_ax_tx_ni_retire_key rtl_ax_tx_ni_retire_peer
 static void rtl_ax_rx_key(int rx,unsigned id,struct ieee80211_key_conf *key){(void)rx;(void)id;(void)key;}
 static void rtl_ax_offload_ready(void *r){(void)r;offload_ready++;}
 static void wiphy_delayed_work_queue(void *w,int *work,unsigned delay){(void)w;(void)work;assert(delay==HZ);queued++;}
@@ -163,6 +164,15 @@ int main(void){
 '''
 install_tests = r'''
 static void install_tests(void){
+ {
+  reset();struct rtl_ax_ap r={};struct ieee80211_hw hw={&r,0};
+  struct ieee80211_sta sta={{{7}}};struct ieee80211_vif ap={};
+  struct ieee80211_key_conf key=new_key(0,true);
+  fault=RETIRE;failures=1;
+  assert(rtl_ax_set_key(&hw,SET_KEY,&ap,&sta,&key)==-ETIMEDOUT&&!r.security_ids[0]);
+  key.cipher=0;assert(rtl_ax_set_key(&hw,SET_KEY,&ap,&sta,&key)==1);
+  r.security_unlink[1]=8;assert(rtl_ax_set_key(&hw,SET_KEY,&ap,&sta,&key)==-EBUSY);
+ }
  for(unsigned n=0;n<4;n++){
   reset();struct rtl_ax_ap r={};struct ieee80211_hw hw={&r,0};
   struct ieee80211_sta first={{{7}}},second={{{8}}};

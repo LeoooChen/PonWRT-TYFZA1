@@ -44,6 +44,7 @@ struct device {void *data;};
 struct rtl_xram {int tx_lock;void *ni;};
 struct rtl9617c_pon {int lock,control_lock;enum rtl_pon_mode mode;bool xgpon_recover,fe_enabled;unsigned char xgpon_recovery_phase;int xgpon_activation_error,serdes_error;unsigned char *mac;void *serdes_init,*control;struct device *ni_dev;struct rtl_xgtc_puc_saved xgpon_puc_saved;struct work_struct xgpon_recovery_work;bool xgpon_enabled,xgpon_omcc_ready,omci_master_key_valid,xgpon_key_ready,mac_prepared,puc_configured,pdc_configured;unsigned long long itu_line_epoch;unsigned int xgpon_key_valid,xgpon_key_state,xgpon_last_state;int omci_key_lock,mpcp_irq;void *tx_disable,*top_irq,*omci_device;bool xgpon_restore_pending,xgpon_watchdog_armed,xgpon_rogue_pending;unsigned int xgpon_health_state;unsigned long xgpon_health_at;struct work_struct xgpon_health_work;
  struct rtl_xgpon_mac_saved *xgpon_restart_saved;
+ struct rtl_xgpon_omcc_aes xgpon_aes;
  bool xgpon_restart_control_valid;u32 xgpon_restart_mac,xgpon_restart_burst;
  bool xgpon_restart_pending,xgpon_pending_valid;
  u32 xgpon_reset_reason,xgpon_health_grants,xgpon_health_matches,xgpon_health_no_grants;
@@ -73,6 +74,8 @@ static void synchronize_irq(int irq){(void)irq;}
 static void rtl_pon_dying_gasp_stop(struct rtl9617c_pon *p){(void)p;}
 static int rtl_pon_itu_paths_invalidate(struct rtl9617c_pon *p,enum rtl_pon_mode mode){assert(p->lock && p->mode==mode);return invalidate_error;}
 static void netif_carrier_off(void *dev){(void)dev;}
+static void netif_carrier_on(void *dev){(void)dev;}
+static void rtl_pon_dying_gasp_prepare(struct rtl9617c_pon *p){(void)p;}
 static void rtl_pon_itu_carrier(struct rtl9617c_pon *p){(void)p;}
 static void dev_err(void *dev,const char *fmt,...){(void)dev;(void)fmt;}
 static bool netif_running(void *dev){(void)dev;return true;}
@@ -273,7 +276,7 @@ int main(void){
 }
 '''
 src=(drivers/'rtl9617c-pon-xgpon.c').read_text()
-text=model+function((drivers/'rtl9617c-xram.c').read_text(),'rtl9617c_ni_pon_gate')+''.join(function(src,n) for n in ('rtl_xgpon_read','rtl_xgpon_write','rtl_xgpon_indirect','rtl_pon_xgpon_stop_locked','rtl_pon_xgpon_activation_locked','rtl_pon_xgpon_recovery','rtl_xgpon_mac_snapshot_locked','rtl_xgpon_mac_restart_locked','rtl_xgpon_health_check','rtl_pon_xgpon_health'))+cases
+text=model+function((drivers/'rtl9617c-xram.c').read_text(),'rtl9617c_ni_pon_gate')+''.join(function(src,n) for n in ('rtl_xgpon_read','rtl_xgpon_write','rtl_xgpon_indirect','rtl_pon_xgpon_stop_locked','rtl_pon_xgpon_activation_locked','rtl_pon_xgpon_recovery','rtl_xgpon_mac_snapshot_locked','rtl_xgpon_mac_restart_locked','rtl_xgpon_health_check','rtl_xgpon_update_omcc_aes','rtl_pon_xgpon_health'))+cases
 with tempfile.TemporaryDirectory(prefix='xgtc-queue-recovery-',dir=root/'artifacts') as temp:
  work=Path(temp);c=work/'test.c';binary=work/'test';c.write_text(text)
  subprocess.run(['cc','-O1','-g','-Wall','-Wextra','-Werror','-fsanitize=address,undefined','-fno-sanitize-recover=all','-I',str(drivers),str(c),'-o',str(binary)],check=True)

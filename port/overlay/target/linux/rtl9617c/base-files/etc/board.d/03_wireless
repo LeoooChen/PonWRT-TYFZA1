@@ -4,4 +4,6 @@
 
 board_config_update
 ucidef_set_country "CN"
+ucidef_set_wireless 2g 'PonWRT-2.4G' psk2 '88888888'
+ucidef_set_wireless 5g 'PonWRT-5G' psk2 '88888888'
 board_config_flush

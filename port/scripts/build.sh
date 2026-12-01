@@ -39,9 +39,9 @@ for package in luci-app-tyfza1-pon luci-theme-argon luci-i18n-argon-config-zh-cn
 done
 while IFS= read -r setting; do
     case "$setting" in
-        CONFIG_PACKAGE_*=y)
+        CONFIG_PACKAGE_*=y|'# CONFIG_PACKAGE_'*' is not set')
             grep -qxF "$setting" .config || {
-                echo "Required plugin dependency missing after defconfig: $setting" >&2
+                echo "Unexpected package selection after defconfig: $setting" >&2
                 exit 1
             }
             ;;

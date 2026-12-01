@@ -14,6 +14,9 @@ offload() {
 	   [ "$(uci -q get 'firewall.@defaults[0].flow_offloading_hw')" = 1 ]; then
 		enabled=1
 	fi
+	case "${1:-$(uci -q get pon.pon.enabled)}" in
+		lan|0|off|false|no|disabled) enabled="lan-$enabled" ;;
+	esac
 	printf '%s\n' "$enabled" > "$device/fe"
 }
 
@@ -24,6 +27,9 @@ start_service() {
 	printf 'stage=%s error=%s\n' "$pon_stage" "$result" >> /var/run/pon-service
 	if [ "$result" != 0 ]; then
 		logger -t pon "Initialization failed at $pon_stage (exit $result)"
+		if [ "$pon_stage" != offload ]; then
+			offload lan || logger -t pon 'Failed to apply Ethernet/Wi-Fi offload policy'
+		fi
 	fi
 	if [ -s /var/run/pon-service-error ]; then
 		logger -t pon < /var/run/pon-service-error
@@ -41,7 +47,11 @@ configure_link() {
 	config_load pon
 	config_get_bool enabled pon enabled 1
 	printf 'enabled=%s error=0\n' "$enabled" > /var/run/pon-service
-	[ "$enabled" = 1 ] || return 0
+	if [ "$enabled" != 1 ]; then
+		pon_stage=offload
+		offload
+		return $?
+	fi
 	pon_stage=mode
 	config_get mode pon mode
 	[ -n "$mode" ] || mode=$(uci -c /var/run/tyfza1-factory get pon_factory.pon.mode) || return $?

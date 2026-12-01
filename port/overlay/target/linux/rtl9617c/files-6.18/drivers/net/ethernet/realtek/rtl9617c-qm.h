@@ -28,6 +28,8 @@ struct rtl_qm_rx {
 	dma_addr_t ring_dma;
 	void *deepq_memory;
 	dma_addr_t deepq_dma;
+	void *lan_dq_memory;
+	dma_addr_t lan_dq_dma;
 	void *wifi_memory[RTL_QM_PE_POOLS][RTL_QM_PE_CHUNKS];
 	dma_addr_t wifi_dma[RTL_QM_PE_POOLS][RTL_QM_PE_CHUNKS];
 	void *wifi_epp[RTL_QM_PE_POOLS];

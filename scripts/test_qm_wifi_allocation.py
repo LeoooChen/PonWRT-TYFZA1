@@ -13,7 +13,7 @@ if start < 0:
     start = source.index('int rtl_qm_rx_alloc(')
 allocation = source[start:source.index('\nstatic unsigned int rtl_dq_read', start)]
 start = source.index('void rtl_qm_rx_free(')
-end = source.index('\nstatic void rtl_qm_rx_retire(', start) if 'static void rtl_qm_rx_retire(' in source else source.index('\nint rtl_qm_rx_poll(', start)
+end = source.index('\n}', start) + 2
 release = source[start:end]
 start = source.index('\tfor (unsigned int pool = 0;', source.index('int rtl_qm_rx_start('))
 publication = source[start:source.index('\tret = rtl_qm_cpu_credits', start)]
@@ -34,6 +34,7 @@ fixture = r'''
 #define RTL_QM_PE_EQ 6
 #define RTL_QM_BUFFER_BYTES 2048
 #define RTL_DQ_MEMORY_BYTES (1024*2048)
+#define RTL_DQ_LAN_BYTES (512*2048)
 #define RTL_QM_RING_BYTES 1024
 #define RTL_QM_VOQS 8
 #define RTL_QM_MEMORY_BYTES (RTL_QM_RING_BYTES*RTL_QM_VOQS+512*2048)
@@ -52,8 +53,8 @@ static u32 readl(const void *p){u32 value;memcpy(&value,p,4);return value;}
 struct device { int unused; };
 struct rtl_qm_rx {
  struct device *device;
- void *memory,*ring_memory,*deepq_memory;
- dma_addr_t memory_dma,ring_dma,deepq_dma;
+ void *memory,*ring_memory,*deepq_memory,*lan_dq_memory;
+ dma_addr_t memory_dma,ring_dma,deepq_dma,lan_dq_dma;
  void *wifi_memory[2][3];dma_addr_t wifi_dma[2][3];
  void *wifi_epp[2];dma_addr_t wifi_epp_dma[2];
 };
@@ -109,7 +110,7 @@ void rtl_qm_rx_free(struct device *,struct rtl_qm_rx *);
 test = r'''
 int main(void) {
  struct device dev={};struct rtl_qm_rx rx={};
- assert(!rtl_qm_rx_alloc(&dev,&rx));assert(live==11);
+ assert(!rtl_qm_rx_alloc(&dev,&rx));assert(live==12);
  assert(records[2].memory==rx.ring_memory && records[2].noncoherent);
  assert(!publish(&rx) && published==2*2492);
  for(unsigned int p=0;p<2;p++) {
@@ -120,7 +121,7 @@ int main(void) {
  }
  for(unsigned int p=0;p<2;p++)for(unsigned int i=0;i<2492;i++)assert(seen[p][i]);
  rtl_qm_rx_free(&dev,&rx);assert(!live);
- for(reject=1;reject<=11;reject++) {
+ for(reject=1;reject<=12;reject++) {
   calls=0;memset(&rx,0,sizeof(rx));memset(records,0,sizeof(records));
   assert(rtl_qm_rx_alloc(&dev,&rx)==-ENOMEM && !live && !rx.memory);
  }

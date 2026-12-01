@@ -2,12 +2,12 @@
 'require view';
 'require form';
 'require uci';
-'require tools.widgets as widgets';
+'require network';
 'require tyfza1.status as status';
 'require tyfza1.ui as ui';
 
 return view.extend({
-	load: function() { return Promise.all([uci.load('network'), ui.snapshot()]); },
+	load: function() { return Promise.all([uci.load('network'), ui.snapshot(), network.getDevices()]); },
 	render: function(data) {
 		var m = new form.Map('network');
 		if (!L.hasViewPermission()) m.readonly = true;
@@ -17,7 +17,7 @@ return view.extend({
 		if (editable) {
 			var SelectValue = form.RichListValue || form.ListValue;
 			var s = m.section(form.NamedSection, 'wan', 'interface', 'WAN 上网参数',
-				'直接编辑原生 network.wan，不新建独立配置、不接管 LAN 端口或防火墙。保存并应用时沿用 LuCI 的连接确认与自动回滚流程。'), o;
+				'直接编辑原生 network.wan。保存并应用时沿用 LuCI 的连接确认与自动回滚流程。'), o;
 			s.tab('general', '上网方式');
 			s.tab('advanced', '高级参数');
 			o = s.taboption('general', SelectValue, 'proto', '连接协议');
@@ -25,13 +25,34 @@ return view.extend({
 			o.value('pppoe', 'PPPoE 宽带拨号', '使用运营商宽带账号与密码由本机直接拨号认证');
 			o.value('static', '静态 IPv4 地址', '手动指定固定 IPv4 地址、子网掩码与默认网关');
 			o.rmempty = false;
-			o = s.taboption('general', widgets.DeviceSelect, 'device', 'WAN 承载设备');
-			o.nobridges = false;
-			o.optional = false;
+			o = s.taboption('general', form.ListValue, 'device', 'WAN 承载设备');
 			o.rmempty = false;
-			o.network = 'wan';
-			o.exclude = '@wan';
-			o.description = '默认光口业务设备为 pon0（带 VLAN 时如 pon0.VID）。如需新建 VLAN 子设备或桥接，请使用原生接口管理。';
+			var current = uci.get('network', 'wan', 'device'), lan = uci.get('network', 'lan', 'device');
+			var names = new Set([current]);
+			((data[1].pon || {}).ports || []).forEach(function(p) { if (p.present) names.add(p.device); });
+			(data[2] || []).forEach(function(d) {
+				var n = d.getName();
+				if (n !== 'lo' && n !== lan && n !== 'pppoe-wan' && !n.startsWith('@') && !/^pon-(oam|omci)/.test(n)) names.add(n);
+			});
+			Array.from(names).sort(L.naturalCompare).forEach(function(n) { o.value(n, n); });
+			function memberBridge(name) {
+				return uci.sections('network', 'device').find(function(b) { return b.type === 'bridge' && L.toArray(b.ports).includes(name); });
+			}
+			o.validate = function(section, name) {
+				if (name === current) return true;
+				var b = memberBridge(name);
+				if (b && (b.name !== lan || !/^lan[1-4]$/.test(name) || L.toArray(b.ports).length < 2 || b.vlan_filtering === '1' ||
+					uci.sections('network', 'bridge-vlan').some(function(v) { return v.device === b.name; })))
+					return '该端口属于自定义网桥、启用了桥 VLAN 或是最后一个 LAN 口。请在「网络 → 接口」中调整拓扑。';
+				return true;
+			};
+			o.write = function(section, name) {
+				if (name === current) return;
+				var b = memberBridge(name);
+				if (b) uci.set('network', b['.name'], 'ports', L.toArray(b.ports).filter(function(p) { return p !== name; }));
+				uci.set('network', section, 'device', name);
+			};
+			o.description = '选用 LAN 物理口作为 WAN 时，该口会从普通 LAN 网桥移出，请从其他端口或 Wi-Fi 管理设备。新建 VLAN 或自定义桥请使用原生接口管理。';
 			[
 				['username', 'PPPoE 宽带账号', 'pppoe'],
 				['password', 'PPPoE 宽带密码', 'pppoe'],

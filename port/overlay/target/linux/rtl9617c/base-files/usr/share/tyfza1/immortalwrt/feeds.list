@@ -1,0 +1,5 @@
+ndx @immortal https://downloads.immortalwrt.org/snapshots/packages/aarch64_cortex-a53/base/packages.adb
+ndx @immortal https://downloads.immortalwrt.org/snapshots/packages/aarch64_cortex-a53/packages/packages.adb
+ndx @immortal https://downloads.immortalwrt.org/snapshots/packages/aarch64_cortex-a53/luci/packages.adb
+ndx @immortal https://downloads.immortalwrt.org/snapshots/packages/aarch64_cortex-a53/routing/packages.adb
+ndx @immortal https://downloads.immortalwrt.org/snapshots/packages/aarch64_cortex-a53/telephony/packages.adb

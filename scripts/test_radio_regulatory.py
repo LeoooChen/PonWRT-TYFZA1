@@ -44,6 +44,18 @@ common = r'''
 #define spin_unlock_irqrestore(p,f) ((void)(p),(void)(f))
 #define wiphy_delayed_work_cancel(w,p) ((void)(w),(void)(p))
 #define wiphy_work_cancel(w,p) ((void)(w),(void)(p))
+#define synchronize_net() ((void)0)
+#define hrtimer_cancel(p) ((void)(p))
+#define cancel_work_sync(p) ((void)(p))
+#define atomic_set(p,v) (*(p)=(v))
+#define rtl_ax_cfo_radio_start(r) 0
+#define rtl_ax_cfo_radio_stop(r) ((void)(r))
+#define rtl_ax_tx_ni_route(t,v,n) 0
+#define rtl_ax_set_rts_threshold(hw,link,v) ((void)(v))
+#define rtl_ax_tx_ac_counters(t,a) ((void)(a))
+#define ktime_get_ns() 0
+#define NL80211_BAND_5GHZ 1
+#define IEEE80211_CHAN_RADAR 1
 #define tasklet_kill(p) ((void)(p))
 #define wiphy_delayed_work_queue(w,p,d) ((void)(w),(void)(p),(void)(d))
 #define HZ 100
@@ -51,8 +63,12 @@ enum {NL80211_DFS_UNSET,NL80211_DFS_FCC,NL80211_DFS_ETSI,NL80211_DFS_JP};
 struct regulatory_request {char alpha2[2];unsigned dfs_region;};
 struct rtl_ax_io {void (*write32)(void *,unsigned,unsigned);};
 struct rtl_ax_tx {bool blocked;};
-struct rtl_ax_dfs {bool enabled,hardware_enabled,in_cac,detected;unsigned region;int error;};
+struct rtl_ax_dfs {bool enabled,hardware_enabled,in_cac,detected,two_segments,bypass_segment0;unsigned region;int error;};
 struct rtl_ax_ap {
+ struct ieee80211_hw *hw;void *sta_vif;
+ struct {bool fahm_configured,fahm_triggered;} dig;
+ struct {int ac_seen[4],sample_ns;} traffic_wmm;
+ int dm_tick,offload_work,mesh_sync_work,tx_batch_timer,tx_batch_dispatch,txq_schedule,tx_tail_deadline;
  struct rtl_ax_dfs dfs;struct rtl_ax_io io;struct rtl_ax_tx *tx;
  unsigned chip,dfs_domain;bool radar_required,monitor_started,beacon_enabled,ap_started,ra_sampling;
  char power_country[3];int command_mutex,command_lock;
@@ -61,7 +77,12 @@ struct rtl_ax_ap {
  struct {unsigned band,primary,center,bandwidth;bool configured;}channel;
  struct {int dev;} *pdev;
 };
-struct wiphy {struct rtl_ax_ap *radio;};
+struct wiphy {struct rtl_ax_ap *radio;int rts_threshold;};
+struct ieee80211_channel {int flags;};
+static int ieee80211_channel_to_frequency(int ch,int band){assert(band==NL80211_BAND_5GHZ);return 5000+5*ch;}
+static struct ieee80211_channel *ieee80211_get_channel(struct wiphy *w,int freq){
+ static struct ieee80211_channel ch;assert(w);ch.flags=freq>=5260?IEEE80211_CHAN_RADAR:0;return &ch;
+}
 struct ieee80211_hw {struct rtl_ax_ap *radio;struct wiphy *wiphy;struct {bool radar_enabled;int chandef;}conf;};
 static struct ieee80211_hw hw;
 static unsigned dfs_region,retunes,power_writes,hardware_starts;
@@ -81,7 +102,7 @@ static void rtl_ax_update32(struct rtl_ax_io *io,unsigned reg,unsigned mask,unsi
 static int rtl_ax_dfs_hardware(struct rtl_ax_io *io,bool enable){(void)io;hardware_starts+=enable;return hardware_result;}
 static void rtl_ax_tx_dfs_block(struct rtl_ax_tx *tx,bool block){tx->blocked=block;}
 static void rtl_ax_dfs_initialize(struct rtl_ax_dfs *dfs,unsigned region){dfs->region=region;}
-static void rtl_ax_dfs_channel(struct rtl_ax_dfs *dfs,unsigned region,unsigned primary,unsigned bandwidth){(void)dfs;(void)region;(void)primary;(void)bandwidth;}
+static void rtl_ax_dfs_channel(struct rtl_ax_dfs *dfs,unsigned region,unsigned primary,unsigned bandwidth){dfs->two_segments=bandwidth==3;(void)region;(void)primary;}
 static int rtl_ax_power_apply(struct rtl_ax_io *io,unsigned chip,void *inputs,unsigned band,unsigned primary,unsigned center,unsigned width,char *country,int dbm,void *state){
  (void)io;(void)chip;(void)inputs;(void)band;(void)primary;(void)center;(void)width;(void)country;(void)dbm;(void)state;power_writes++;return 0;
 }
@@ -109,7 +130,7 @@ int main(void){
  struct rtl_ax_tx tx={};struct rtl_ax_ap r={.tx=&tx,.chip=RTL_AX_8852C,
   .channel={.primary=36,.center=50,.bandwidth=3,.configured=true}};
  struct wiphy w={.radio=&r};struct {int dev;} pdev={};
- hw.radio=&r;hw.wiphy=&w;hw.conf.radar_enabled=true;r.pdev=(void *)&pdev;
+ r.hw=&hw;hw.radio=&r;hw.wiphy=&w;hw.conf.radar_enabled=true;r.pdev=(void *)&pdev;
  struct regulatory_request world={.alpha2={'0','0'},.dfs_region=NL80211_DFS_UNSET};
  struct regulatory_request cn={.alpha2={'C','N'},.dfs_region=NL80211_DFS_FCC};
 

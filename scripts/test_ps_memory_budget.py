@@ -65,7 +65,7 @@ from pathlib import Path
 import re,subprocess,tempfile
 
 def func(s,name):
- m=re.search(r'^(?:static )?(?:inline )?(?:void|bool|ieee80211_tx_result)\s*\n?'+name+r'\(',s,re.M);assert m,name
+ m=re.search(r'^(?:static )?(?:inline )?(?:void|bool|int|ieee80211_tx_result)\s*\n?'+name+r'\(',s,re.M);assert m,name
  a=m.start();b=s.index('{',a)+1;depth=1
  while depth:depth+=(s[b]=='{')-(s[b]=='}');b+=1
  return s[a:b]+'\n'
@@ -83,6 +83,11 @@ typedef unsigned char u8;typedef unsigned short u16;typedef int atomic_t;
 static int atomic_cmpxchg(atomic_t*p,int old,int n){int v=*p;if(v==old)*p=n;return v;}
 #define IEEE80211_NUM_ACS 4
 #define IEEE80211_AC_BK 3
+#define IEEE80211_AC_VO 0
+#define NL80211_IFTYPE_AP 3
+#define ieee80211_vif_is_mesh(v) false
+#define list_for_each_entry_rcu(it,head,member) for(it=*(head);it;it=it->next)
+#define ps_dbg_hw(...) ((void)purged)
 #define WLAN_STA_PS_STA 1
 #define WLAN_STA_PS_DRIVER 2
 #define WLAN_STA_PS_DELIVER 4
@@ -107,9 +112,10 @@ static const unsigned jiffies=10;
 struct sk_buff {struct sk_buff *next;unsigned truesize,id,ac;bool expired;_Alignas(2) unsigned char data[8];struct ieee80211_tx_info info;};
 struct sk_buff_head {struct sk_buff *head,*tail;unsigned qlen;int lock;};
 struct ieee80211_hdr {unsigned short frame_control;};
-struct ieee80211_local {atomic_t ps_buffered_bytes;int total_ps_buffered,sta_cleanup,hw;};
-struct ieee80211_sub_if_data {struct ieee80211_local *local;int vif;};
-struct sta_info {struct ieee80211_sub_if_data*sdata;atomic_t ps_buffered_bytes;int flags,ps_lock;unsigned long driver_buffered_tids,txq_buffered_tids;struct sk_buff_head ps_tx_buf[4],tx_filtered[4];};
+struct ieee80211_local {atomic_t ps_buffered_bytes;int total_ps_buffered,sta_cleanup,hw;struct sta_info *sta_list;struct ieee80211_sub_if_data *interfaces;};
+struct ps_data {struct sk_buff_head bc_buf;};
+struct ieee80211_sub_if_data {struct ieee80211_local *local;struct {int type;} vif;union {struct {struct ps_data ps;} ap,mesh;} u;struct ieee80211_sub_if_data *next;};
+struct sta_info {struct sta_info *next;struct ieee80211_sub_if_data*sdata;atomic_t ps_buffered_bytes;int flags,ps_lock;unsigned long driver_buffered_tids,txq_buffered_tids;struct sk_buff_head ps_tx_buf[4],tx_filtered[4];};
 struct ieee80211_tx_data {struct sta_info*sta;struct ieee80211_local*local;struct sk_buff*skb;struct ieee80211_sub_if_data*sdata;};
 #define IEEE80211_SKB_CB(s) (&(s)->info)
 #define skb_get_queue_mapping(s) ((s)->ac)
@@ -117,6 +123,7 @@ struct ieee80211_tx_data {struct sta_info*sta;struct ieee80211_local*local;struc
 static unsigned freed,tim;
 static unsigned skb_queue_len(struct sk_buff_head*q){return q->qlen;}
 static bool skb_queue_empty(struct sk_buff_head*q){return !q->qlen;}
+#define skb_queue_empty_lockless skb_queue_empty
 static struct sk_buff *skb_peek(struct sk_buff_head*q){return q->head;}
 static void skb_queue_tail(struct sk_buff_head*q,struct sk_buff*s){s->next=0;if(q->tail)q->tail->next=s;else q->head=s;q->tail=s;q->qlen++;}
 #define __skb_queue_tail skb_queue_tail
@@ -127,11 +134,14 @@ static bool ieee80211_is_mgmt(unsigned fc){return fc==0;}
 static bool ieee80211_is_bufferable_mmpdu(struct sk_buff*s){return s->data[2];}
 static bool timer_pending(int*t){return *t;}
 static void mod_timer(int*t,unsigned when){(void)when;*t=1;}
-static void sta_info_recalc_tim(struct sta_info*s){tim=0;for(int i=0;i<4;i++)tim+=s->ps_tx_buf[i].qlen+s->tx_filtered[i].qlen;}
+static struct sta_info *wake_on_donor_tim;
+static void sta_info_recalc_tim(struct sta_info*s){
+ if(wake_on_donor_tim && s!=wake_on_donor_tim){wake_on_donor_tim->flags=0;wake_on_donor_tim=NULL;}
+ tim=0;for(int i=0;i<4;i++)tim+=s->ps_tx_buf[i].qlen+s->tx_filtered[i].qlen;}
 static bool sta_info_buffer_expired(struct sta_info*s,struct sk_buff*b){(void)s;return b&&b->expired;}
 static unsigned ieee80211_ac_to_qos_mask[]={1,2,4,8};
 static unsigned long ieee80211_tids_for_ac(int ac){return 3UL<<(2*ac);}
-'''+h+func((d/'tx.c').read_text(),'ieee80211_tx_h_unicast_ps_buf')+func((d/'sta_info.c').read_text(),'ieee80211_sta_ps_get_frames')+func((d/'sta_info.c').read_text(),'sta_info_cleanup_expire_buffered_ac')+r'''
+'''+h+func((d/'tx.c').read_text(),'purge_old_ps_buffers')+func((d/'tx.c').read_text(),'reclaim_first_ps_frame')+func((d/'tx.c').read_text(),'ieee80211_tx_h_unicast_ps_buf')+func((d/'sta_info.c').read_text(),'ieee80211_sta_ps_get_frames')+func((d/'sta_info.c').read_text(),'sta_info_cleanup_expire_buffered_ac')+r'''
 static struct sk_buff *packet(unsigned id,unsigned size,unsigned ac){struct sk_buff*s=calloc(1,sizeof(*s));assert(s);s->truesize=size;s->id=id;s->ac=ac;s->data[0]=8;return s;}
 static int enqueue(struct ieee80211_local*l,struct sta_info*s,unsigned id,unsigned size,unsigned ac){struct sk_buff*b=packet(id,size,ac);struct ieee80211_tx_data t={s,l,b,s->sdata};int ret=ieee80211_tx_h_unicast_ps_buf(&t);if(ret!=TX_QUEUED)free(b);return ret;}
 static void purge(struct ieee80211_local*l,struct sta_info*s){for(int a=0;a<4;a++){ieee80211_ps_uncharge_queue(l,s,&s->ps_tx_buf[a]);l->total_ps_buffered-=s->ps_tx_buf[a].qlen;struct sk_buff*b;while((b=skb_dequeue(&s->ps_tx_buf[a])))free(b);}}
@@ -161,6 +171,72 @@ int main(void){struct ieee80211_local l={};struct ieee80211_sub_if_data sd={.loc
  s.driver_buffered_tids=1;tids=0;ieee80211_sta_ps_get_frames(&s,1,0,POLL,&out,&tids);assert(tids==1&&skb_queue_empty(&out)&&l.total_ps_buffered==4);s.driver_buffered_tids=0;
  tids=0;ieee80211_sta_ps_get_frames(&s,2,1,UAPSD,&out,&tids);assert(s.ps_tx_buf[0].qlen==1&&out.qlen==2);while((b=skb_dequeue(&out)))free(b);
  purge(&l,&s);assert(!l.ps_buffered_bytes&&!s.ps_buffered_bytes&&!l.total_ps_buffered);
+ struct sta_info donors[2]={{.sdata=&sd,.flags=WLAN_STA_PS_STA},{.sdata=&sd,.flags=WLAN_STA_PS_STA}};
+ l.sta_list=&donors[0];donors[0].next=&donors[1];donors[1].next=&s;
+ for(int j=0;j<2;j++)for(int i=0;i<1024;i++)assert(enqueue(&l,&donors[j],i,8192,3)==TX_QUEUED);
+ assert(l.ps_buffered_bytes==IEEE80211_PS_RADIO_BYTES&&!s.ps_buffered_bytes);
+ assert(enqueue(&l,&s,0,8192,0)==TX_QUEUED&&s.ps_buffered_bytes==8192);
+ assert(donors[0].ps_tx_buf[3].qlen==1023&&donors[1].ps_tx_buf[3].qlen==1024);
+ purge(&l,&s);purge(&l,&donors[0]);purge(&l,&donors[1]);assert(!l.ps_buffered_bytes&&!l.total_ps_buffered);
+ /* A sleeper already holding VO can borrow a surplus BK frame for its
+  * first BE and BK frames. Its VO and the donors' remaining queues survive. */
+ for(int i=0;i<1024;i++)assert(enqueue(&l,&donors[0],i,8192,3)==TX_QUEUED);
+ for(int i=0;i<1023;i++)assert(enqueue(&l,&donors[1],i,8192,0)==TX_QUEUED);
+ assert(enqueue(&l,&s,88,8192,0)==TX_QUEUED);
+ assert(enqueue(&l,&s,89,8192,2)==TX_QUEUED && enqueue(&l,&s,90,8192,3)==TX_QUEUED);
+ assert(s.ps_tx_buf[0].head->id==88 && s.ps_tx_buf[2].head->id==89 && s.ps_tx_buf[3].head->id==90);
+ assert(donors[1].ps_tx_buf[0].qlen==1023 && donors[0].ps_tx_buf[3].qlen==1022);
+ purge(&l,&s);purge(&l,&donors[0]);purge(&l,&donors[1]);
+ /* A second AC may not evict higher-priority traffic on another sleeper. */
+ assert(enqueue(&l,&s,91,8192,0)==TX_QUEUED);
+ for(int j=0;j<2;j++)for(int i=0;i<1023+j;i++)assert(enqueue(&l,&donors[j],i,8192,0)==TX_QUEUED);
+ assert(enqueue(&l,&s,92,8192,2)==TX_DROP && s.ps_tx_buf[0].head->id==91);
+ assert(l.ps_buffered_bytes==IEEE80211_PS_RADIO_BYTES && donors[0].ps_tx_buf[0].qlen==1023);
+ purge(&l,&s);purge(&l,&donors[0]);purge(&l,&donors[1]);
+ /* Association order must not cost an earlier sleeper its only frame
+  * when another station can donate a frame and remain serviceable. */
+ struct sta_info single={.sdata=&sd,.flags=WLAN_STA_PS_STA,.next=&donors[0]};
+ l.sta_list=&single;
+ assert(enqueue(&l,&single,77,8192,3)==TX_QUEUED);
+ for(int j=0;j<2;j++)for(int i=0;i<1023+j;i++)assert(enqueue(&l,&donors[j],i,8192,3)==TX_QUEUED);
+ assert(l.ps_buffered_bytes==IEEE80211_PS_RADIO_BYTES);
+ assert(enqueue(&l,&s,0,8192,0)==TX_QUEUED);
+ assert(single.ps_tx_buf[3].qlen==1&&single.ps_tx_buf[3].head->id==77);
+ assert(donors[0].ps_tx_buf[3].qlen+donors[1].ps_tx_buf[3].qlen==2046);
+ assert(s.ps_buffered_bytes==8192&&l.ps_buffered_bytes==IEEE80211_PS_RADIO_BYTES);
+ purge(&l,&single);purge(&l,&s);purge(&l,&donors[0]);purge(&l,&donors[1]);
+ /* With a pair split across ACs, prefer the background frame. Large
+  * accounting units let three packets exercise the full-radio boundary. */
+ assert(enqueue(&l,&single,77,IEEE80211_PS_STA_BYTES,3)==TX_QUEUED);
+ assert(enqueue(&l,&donors[0],1,IEEE80211_PS_STA_BYTES/2,0)==TX_QUEUED);
+ assert(enqueue(&l,&donors[0],2,IEEE80211_PS_STA_BYTES/2,3)==TX_QUEUED);
+ assert(enqueue(&l,&s,3,IEEE80211_PS_STA_BYTES/2,0)==TX_QUEUED);
+ assert(single.ps_tx_buf[3].qlen==1&&donors[0].ps_tx_buf[0].qlen==1&&!donors[0].ps_tx_buf[3].qlen);
+ /* All remaining queues have just one frame. Admission still makes progress. */
+ assert(enqueue(&l,&donors[1],4,8192,0)==TX_QUEUED);
+ assert(!single.ps_tx_buf[3].qlen&&donors[0].ps_tx_buf[0].qlen==1&&s.ps_tx_buf[0].qlen==1);
+ purge(&l,&s);purge(&l,&donors[0]);purge(&l,&donors[1]);assert(!l.ps_buffered_bytes&&!l.total_ps_buffered);
+ l.sta_list=&donors[0];
+ /* The first frame is larger than a single pass over the two donors. */
+ for(int j=0;j<2;j++)for(int i=0;i<4096;i++)assert(enqueue(&l,&donors[j],i,2048,3)==TX_QUEUED);
+ assert(enqueue(&l,&s,1,16384,0)==TX_QUEUED);
+ assert(l.ps_buffered_bytes==IEEE80211_PS_RADIO_BYTES&&s.ps_buffered_bytes==16384);
+ assert(donors[0].ps_tx_buf[3].qlen==4092&&donors[1].ps_tx_buf[3].qlen==4092);
+ /* A concurrent wake during global reclaim must return the frame to normal TX. */
+ struct sta_info waking={.sdata=&sd,.flags=WLAN_STA_PS_STA};s.next=&waking;
+ wake_on_donor_tim=&waking;
+ assert(enqueue(&l,&waking,3,4096,0)==TX_CONTINUE&&!wake_on_donor_tim&&!waking.ps_buffered_bytes);
+ s.next=NULL;
+ purge(&l,&s);purge(&l,&donors[0]);purge(&l,&donors[1]);assert(!l.ps_buffered_bytes&&!l.total_ps_buffered);
+ /* Group traffic shares the radio cap without a per-station charge. */
+ l.interfaces=&sd;sd.vif.type=NL80211_IFTYPE_AP;
+ for(unsigned i=0;i<128;i++){
+  b=packet(i,IEEE80211_PS_RADIO_BYTES/128,0);assert(ieee80211_ps_charge(&l,NULL,b));
+  skb_queue_tail(&sd.u.ap.ps.bc_buf,b);l.total_ps_buffered++;
+ }
+ assert(enqueue(&l,&s,2,4096,3)==TX_QUEUED&&sd.u.ap.ps.bc_buf.qlen==127);
+ while((b=skb_dequeue(&sd.u.ap.ps.bc_buf))){ieee80211_ps_uncharge(&l,NULL,b);l.total_ps_buffered--;free(b);}
+ purge(&l,&s);assert(!l.ps_buffered_bytes&&!l.total_ps_buffered);
  puts("actual PS enqueue/poll/UAPSD/expiry: limits, eviction order, TIM, driver priority and uncharge PASS");}
 '''
 with tempfile.TemporaryDirectory() as tmp:

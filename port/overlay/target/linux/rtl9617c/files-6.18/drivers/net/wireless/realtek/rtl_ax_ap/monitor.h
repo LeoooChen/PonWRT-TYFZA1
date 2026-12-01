@@ -419,8 +419,8 @@ static void rtl_ax_offload_work(struct wiphy *wiphy, struct wiphy_work *work)
 	    (!radio->ap_started && !radio->sta_associated)) return;
 	if (vif->type == NL80211_IFTYPE_MESH_POINT) return;
 	if (radio->sta_vif && (radio->sta_4addr || ieee80211_vif_to_wdev(vif)->use_4addr)) return;
-	if (radio->sta_vif && radio->scan_offload_result) {
-		radio->scan_offload_result = rtl_ax_tx_ni_retire_peer(radio->tx, RTL_AX_CLIENT_MACID);
+	if (radio->scan_offload_result) {
+		radio->scan_offload_result = rtl_ax_tx_ni_route(radio->tx, NULL, 0);
 		if (radio->scan_offload_result) {
 			radio->offload_retry = true;
 			wiphy_delayed_work_queue(wiphy, &radio->cleanup_work, HZ);
@@ -1431,11 +1431,13 @@ static void rtl_ax_sw_scan_start(struct ieee80211_hw *hw,
 
 	/* NI bypasses mac80211's off-channel queue stop. Drain it before RF moves. */
 	radio->scanning = true;
-	radio->scan_offload_result = radio->sta_associated ?
-		rtl_ax_tx_ni_retire_peer(radio->tx, RTL_AX_CLIENT_MACID) : 0;
-	mutex_lock(&radio->command_mutex);
-	/* Factory CRC-OK reports already include foreign beacons. */
-	mutex_unlock(&radio->command_mutex);
+	radio->scan_offload_result = (radio->ap_started || radio->sta_associated) ?
+		rtl_ax_tx_ni_route(radio->tx, NULL, 0) : 0;
+	if (radio->scan_offload_result) {
+		struct cfg80211_scan_info info = { .aborted = true };
+
+		ieee80211_scan_completed(hw, &info);
+	}
 }
 
 static void rtl_ax_sw_scan_complete(struct ieee80211_hw *hw,
@@ -1448,16 +1450,20 @@ static void rtl_ax_sw_scan_complete(struct ieee80211_hw *hw,
 	radio->scanning = false;
 	/* mac80211 restores hw.conf before this callback but ignores a failed
 	 * channel transaction. Retry that restore before admitting NI traffic. */
-	if (radio->sta_associated && !radio->scan_offload_result && radio->dfs.error)
+	if ((radio->ap_started || radio->sta_associated) && radio->dfs.error)
 		ret = rtl_ax_chandef_locked(radio, &hw->conf.chandef);
 	rtl_ax_receive_mode(&radio->io, radio->ap_started ? 4 : radio->sta_vif ? 2 : 0);
 	mutex_unlock(&radio->command_mutex);
 	if (ret) {
-		radio->sta_associated = false;
-		ieee80211_connection_loss(radio->sta_vif);
+		if (radio->ap_started) {
+			ieee80211_restart_hw(hw);
+		} else {
+			radio->sta_associated = false;
+			ieee80211_connection_loss(radio->sta_vif);
+		}
 		return;
 	}
-	if (radio->sta_associated) rtl_ax_offload_ready(radio);
+	if (radio->ap_started || radio->sta_associated) rtl_ax_offload_ready(radio);
 }
 
 static void rtl_ax_monitor_tx(struct ieee80211_hw *hw,
@@ -1764,11 +1770,12 @@ static int rtl_ax_set_key(struct ieee80211_hw *hw, enum set_key_cmd cmd,
 	unsigned int index;
 	int ret;
 
-	/* Mesh GTKs are per transmitter; mac80211 owns mesh encryption and PN. */
-	if (vif->type == NL80211_IFTYPE_MESH_POINT)
-		return -EOPNOTSUPP;
-	if (key->cipher != WLAN_CIPHER_SUITE_CCMP)
-		return -EOPNOTSUPP;
+	/* With SW_CRYPTO_CONTROL, 1 explicitly selects mac80211 crypto.
+	 * Do not accept software fallback while an old DCTL link is uncertain. */
+	if (vif->type == NL80211_IFTYPE_MESH_POINT ||
+	    (sta && !(key->flags & IEEE80211_KEY_FLAG_PAIRWISE)) ||
+	    key->cipher != WLAN_CIPHER_SUITE_CCMP)
+		goto software;
 	if (cmd == DISABLE_KEY) {
 		index = key->hw_key_idx;
 		/* STA teardown may precede the interface GTK callback. An old key
@@ -1784,7 +1791,7 @@ static int rtl_ax_set_key(struct ieee80211_hw *hw, enum set_key_cmd cmd,
 		radio->security_unlink[index] = macid + 1;
 	}
 	if (key->flags & IEEE80211_KEY_FLAG_PAIRWISE) {
-		ret = rtl_ax_tx_ni_retire_peer(radio->tx, macid);
+		ret = rtl_ax_tx_ni_retire_key(radio->tx, macid);
 		if (cmd == DISABLE_KEY) rtl_ax_rx_key(radio->rx, macid, NULL);
 		if (ret) {
 			if (cmd == SET_KEY) return ret;
@@ -1792,9 +1799,15 @@ static int rtl_ax_set_key(struct ieee80211_hw *hw, enum set_key_cmd cmd,
 		}
 	}
 	if (cmd == SET_KEY) {
+		/* A deferred disable may still own transmitted frames on this role. */
+		for_each_set_bit(index, radio->security_deleting, RTL_AX_SECURITY_ENTRIES) {
+			if (radio->security_unlink[index] != macid + 1) continue;
+			ret = rtl_ax_tx_flush_key(radio->tx, index);
+			if (ret) return ret;
+		}
 		index = find_first_zero_bit(radio->security_ids, RTL_AX_SECURITY_ENTRIES);
 		if (index == RTL_AX_SECURITY_ENTRIES)
-			return -ENOSPC;
+			goto software;
 		/* A timeout can follow a completed CAM write. Hold ownership until cleanup. */
 		__set_bit(index, radio->security_ids);
 		__set_bit(index, radio->security_deleting);
@@ -1856,6 +1869,11 @@ done:
 	dev_info(&radio->pdev->dev, "native CCMP key %s MACID%u slot%u CAM%u result=%d\n",
 		cmd == SET_KEY ? "install" : "remove", macid, slot, index, ret);
 	return ret;
+software:
+	for (index = 0; index < RTL_AX_SECURITY_ENTRIES; index++)
+		if (radio->security_unlink[index] == macid + 1)
+			return -EBUSY;
+	return 1;
 }
 
 static int rtl_ax_net_fill_forward_path(struct ieee80211_hw *hw,
@@ -2256,8 +2274,6 @@ static void rtl_ax_ra_work(struct wiphy *wiphy, struct wiphy_work *work)
 		previous = radio->ra_rssi_level[i];
 		spin_unlock_irqrestore(&radio->command_lock, flags);
 		level = rtl_ax_ra_rssi_mask(mask_command, rssi, previous);
-		rtl_ax_ra_watchdog_giltf(mask_command, radio->chip == RTL_AX_8852C,
-			radio->channel.primary);
 		rtl_ax_ra_environment(mask_command, radio->environment.nhm_noise_ratio);
 		ret = rtl_ax_command_flags(radio, RTL_AX_H2C_LONG_DATA, 2, 1, 0,
 			mask_command, sizeof(mask_command), false, false);
@@ -2649,6 +2665,13 @@ static void rtl_ax_regulatory_notify(struct wiphy *wiphy, struct regulatory_requ
 
 static int rtl_ax_monitor_register(struct rtl_ax_ap *radio)
 {
+	static const u32 ciphers[] = {
+		WLAN_CIPHER_SUITE_WEP40, WLAN_CIPHER_SUITE_WEP104, WLAN_CIPHER_SUITE_TKIP,
+		WLAN_CIPHER_SUITE_CCMP, WLAN_CIPHER_SUITE_CCMP_256,
+		WLAN_CIPHER_SUITE_GCMP, WLAN_CIPHER_SUITE_GCMP_256,
+		WLAN_CIPHER_SUITE_AES_CMAC, WLAN_CIPHER_SUITE_BIP_CMAC_256,
+		WLAN_CIPHER_SUITE_BIP_GMAC_128, WLAN_CIPHER_SUITE_BIP_GMAC_256,
+	};
 	static const struct ieee80211_iface_limit ap_limit = {
 		.max = 1, .types = BIT(NL80211_IFTYPE_AP) | BIT(NL80211_IFTYPE_STATION) | BIT(NL80211_IFTYPE_MESH_POINT),
 	};
@@ -2690,8 +2713,13 @@ static int rtl_ax_monitor_register(struct rtl_ax_ap *radio)
 	ieee80211_hw_set(hw, RX_INCLUDES_FCS);
 	ieee80211_hw_set(hw, SIGNAL_DBM);
 	ieee80211_hw_set(hw, RX_INLINE);
+	/* OpenWrt netifd creates VIFs explicitly; avoid stale auto wlanX interfaces. */
+	ieee80211_hw_set(hw, NO_AUTO_VIF);
 	/* mac80211 handles BIP and SW_MGMT_TX; RX retains the CCMP IV/MIC. */
 	ieee80211_hw_set(hw, MFP_CAPABLE);
+	ieee80211_hw_set(hw, SW_CRYPTO_CONTROL);
+	/* Receive per-STA GTK callbacks so mesh can explicitly select software. */
+	ieee80211_hw_set(hw, SUPPORTS_PER_STA_GTK);
 	ieee80211_hw_set(hw, AMPDU_AGGREGATION);
 	ieee80211_hw_set(hw, HAS_RATE_CONTROL);
 	ieee80211_hw_set(hw, SUPPORTS_AMSDU_IN_AMPDU);
@@ -2708,7 +2736,10 @@ static int rtl_ax_monitor_register(struct rtl_ax_ap *radio)
 	/* HE160 7-subframe A-MSDUs plus RPQ report batching need deeper TSQ. */
 	if (radio->chip == RTL_AX_8852C)
 		hw->tx_sk_pacing_shift = 5;
-	hw->wiphy->interface_modes = BIT(NL80211_IFTYPE_MONITOR) | BIT(NL80211_IFTYPE_AP) |
+	hw->wiphy->cipher_suites = ciphers;
+	hw->wiphy->n_cipher_suites = ARRAY_SIZE(ciphers);
+	hw->wiphy->software_iftypes |= BIT(NL80211_IFTYPE_AP_VLAN);
+	hw->wiphy->interface_modes = BIT(NL80211_IFTYPE_AP_VLAN) | BIT(NL80211_IFTYPE_MONITOR) | BIT(NL80211_IFTYPE_AP) |
 		BIT(NL80211_IFTYPE_MESH_POINT) | BIT(NL80211_IFTYPE_STATION);
 	if (radio->chip == RTL_AX_8852C) {
 		hw->wiphy->iface_combinations = &dfs_combination;

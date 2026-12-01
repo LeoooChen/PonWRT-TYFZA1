@@ -114,6 +114,7 @@ class StorageTests(unittest.TestCase):
                 .replace('/lib/upgrade/tyfza1-storage.sh', str(self.root / 'tyfza1-storage.sh'))
                 .replace('/proc/cmdline', str(self.root / 'cmdline'))
                 .replace('/usr/share/tyfza1/overlay-seed.ubifs.gz', str(self.root / 'overlay-seed.ubifs.gz'))
+                .replace('/tmp/sysupgrade.tgz', str(self.root / 'sysupgrade.tgz'))
                 .replace('/tmp/tyfza1-overlay-seed.ubifs', str(self.root / 'overlay-seed.ubifs'))
                 .replace('/tmp/tyfza1-boot.env', str(self.root / 'boot.env')))
 
@@ -191,6 +192,17 @@ class StorageTests(unittest.TestCase):
         self.assertEqual(self.state['events'], [])
         self.assertEqual(self.state['vols']['7']['used'], 265 * LEB)
         self.assertEqual(self.state['vols']['11']['used'], 1000000)
+
+    def test_promised_backup_must_validate_before_any_volume_changes(self):
+        backup = self.root / 'custom-backup.tgz'
+        self.env['UPGRADE_BACKUP'] = str(backup)
+        for data in (None, b'', gzip.compress(b'not a tar'), gzip.compress(bytes(10240)),
+                     gzip.compress(b'truncated')[:-4]):
+            with self.subTest(data=data):
+                if data is not None:
+                    backup.write_bytes(data)
+                self.prepare_upgrade(success=False)
+                self.assertEqual(self.state['events'], [])
 
     def test_larger_future_image_grows_root_before_writing(self):
         self.state['vols']['4'].update(ebs=64, used=8067048)

@@ -51,6 +51,7 @@ typedef uint8_t u8;typedef uint16_t u16,__be16;typedef uint32_t u32;typedef uint
 #define NF_ACCEPT 1
 #define SKB_EXT_RTL9617C_BRIDGE 0
 #define FE_BRIDGE_PENDING 256
+#define FE_LAN_PORTS 5
 #define HZ 100
 #define system_wq 0
 #define READ_ONCE(v) (v)
@@ -174,6 +175,7 @@ int main(void){
  assert(last.action.vlan[0].vid==100 && last.action.vlan[0].priority==4);
  assert(last.pppoe_session==0x1234 && !last.action.pppoe_pop && !last.egress_pppoe);
  assert(last.key.mask==57 && last.action.destination==32 && last.ppp_protocol_slot==4);
+ assert(last.action.deep_queue);
  fe_bridge_work(&bridge.work.work);assert(refreshed==2 && deleted==0);
  /* Destination movement removes the old rule before another frame is learned. */
  fdb_destination=&other;fe_bridge_work(&bridge.work.work);assert(deleted==1);
@@ -195,6 +197,7 @@ int main(void){
  fe_bridge_forwarded(&bridge,&skb,&output);fe_bridge_work(&bridge.work.work);
  assert(installed==2 && last.vlan_count==1 && last.ingress_tci[0]==0xb064);
  assert(last.action.vlan_set && last.action.vlan_count==0 && last.action.destination==0);
+ assert(!last.action.deep_queue);
  /* Same MACs/session, different PPP protocol: use the real second CAM ID. */
  skb.frame[21]=0x57;skb.tagged=true;skb.vlan=0xb064;skb.extension=false;
  fe_bridge_wire(&bridge,&skb,&wire);skb.tagged=false;skb.vlan=0;
@@ -206,7 +209,21 @@ int main(void){
  lan.state=3;pon.carrier=false;
  fe_bridge_forwarded(&bridge,&skb,&output);fe_bridge_work(&bridge.work.work);
  assert(installed==3);
+ pon.carrier=true;pp.wifi_id=1;pp.source=8;pp.destination=16;
+ fe_bridge_forwarded(&bridge,&skb,&output);fe_bridge_work(&bridge.work.work);
+ assert(installed==4 && last.action.destination==0 && last.action.deep_queue);
+ lan.state=0;fe_bridge_work(&bridge.work.work);
  assert(!net.references);
+ pon.master=&br;wire.in=input.in=&pon;output.out=&pon;
+ skb.tagged=false;skb.extension=false;skb.frame[12]=0x86;skb.frame[13]=0xdd;
+ fe_bridge_wire(&bridge,&skb,&wire);fe_bridge_capture(&bridge,&skb,&input);
+ assert(skb.saved.ingress==pon.ifindex && skb.saved.port==pon.ifindex);
+ unsigned int queued=bridge.work.queued,write=bridge.write;
+ assert(fe_bridge_forwarded(&bridge,&skb,&output)==NF_ACCEPT);
+ assert(!net.references && bridge.write==write && bridge.work.queued==queued);
+ output.out=&vlan;
+ assert(fe_bridge_forwarded(&bridge,&skb,&output)==NF_ACCEPT);
+ assert(!net.references && bridge.write==write && bridge.work.queued==queued);
  puts("Bridge learner: real wire/bridge hooks, VLAN subinterfaces, PCP/DEI, access VID, PPPoE preservation, FDB ageing/movement, STP and link changes passed");
 }
 '''

@@ -588,14 +588,12 @@ int rtl_ax_tx_ni_route(struct rtl_ax_tx *tx, struct net_device *netdev, unsigned
 	memset(tx->ni.route_tim, 0, sizeof(tx->ni.route_tim));
 	rtl_ax_tx_open(tx);
 	schedule_work(&tx->ni.ps_work);
-	for (i = 1; i < 128; i++) {
-		if (!tx->peer_authorized[i] ||
-		    !(get_unaligned_le32(tx->pe.memory + 0xd000 + i * 32 + 16) & BIT(16))) continue;
-		put_unaligned_le32(1, tx->pe.memory + 0x11a00 + i * 4);
+	/* Only the requested peer has passed the current key and BA checks. */
+	if (tx->peer_authorized[macid]) {
+		put_unaligned_le32(1, tx->pe.memory + 0x11a00 + macid * 4);
 		dma_wmb();
-		WRITE_ONCE(tx->ni.route_peers[i], true);
-		ret = rtl9617c_wifi_peer_route(netdev, tx->pe.memory + 0xe400 + i * 8, 16 + tx->ni.cpu);
-		if (ret) goto unlock;
+		WRITE_ONCE(tx->ni.route_peers[macid], true);
+		ret = rtl9617c_wifi_peer_route(netdev, tx->pe.memory + 0xe400 + macid * 8, 16 + tx->ni.cpu);
 	}
 unlock:
 	mutex_unlock(&ni_test_lock);
@@ -694,7 +692,9 @@ static int ni_retire_peer(struct rtl_ax_tx *tx, unsigned int macid, bool keep_rx
 	unsigned int i;
 	u32 status;
 	int ret = 0;
-	if (!READ_ONCE(tx->ni.route_peers[macid]) && !rtl_ax_rx_uplink_active(tx->rx, macid)) return 0;
+	if (!READ_ONCE(tx->ni.route_peers[macid]) && !rtl_ax_rx_uplink_active(tx->rx, macid) &&
+	    (keep_rx || !READ_ONCE(tx->peer_offloaded[macid])) &&
+	    !(READ_ONCE(tx->ni.retire_quiescing) && READ_ONCE(tx->ni.retire_macid) == macid)) return 0;
 	if (!keep_rx) rtl_ax_rx_uplink_disable(tx->rx, macid);
 	/* Key/BA retirement must stop admission before attempting FE withdrawal. */
 	put_unaligned_le32(0, tx->pe.memory + 0x11a00 + macid * 4);
@@ -704,6 +704,8 @@ static int ni_retire_peer(struct rtl_ax_tx *tx, unsigned int macid, bool keep_rx
 
 		if (!retiring) return rtl_ax_tx_ni_route(tx, tx->ni.route_dev, 0);
 		if (retiring == macid) {
+			if (!keep_rx) tx->ni.retire_keep_rx = false;
+			keep_rx = tx->ni.retire_keep_rx;
 			if (!ni_peer_idle(tx, macid)) return -EAGAIN;
 			mutex_lock(&ni_test_lock);
 			/* BA retirement can become full key/STA retirement while waiting.
@@ -741,6 +743,7 @@ static int ni_retire_peer(struct rtl_ax_tx *tx, unsigned int macid, bool keep_rx
 	/* PE admission is closed and its last submission has finished; flush before waiting for RPQ. */
 	ret = rtl_ax_mac_drop_peer(tx->pdev, macid);
 	if (ret) goto unlock;
+	tx->ni.retire_keep_rx = keep_rx;
 	WRITE_ONCE(tx->ni.retire_macid, macid);
 	WRITE_ONCE(tx->ni.retire_quiescing, true);
 	ret = read_poll_timeout(ni_peer_idle, status, status, 100, 2000000, false, tx, macid);
@@ -766,6 +769,27 @@ unlock:
 
 int rtl_ax_tx_ni_retire_peer(struct rtl_ax_tx *tx, unsigned int macid)
 {
+	return ni_retire_peer(tx, macid, false);
+}
+
+/* Key callbacks hold the wiphy lock, including while the regular owner is
+ * waiting for its cleanup work. Complete a drained peer fence inline. */
+int rtl_ax_tx_ni_retire_key(struct rtl_ax_tx *tx, unsigned int macid)
+{
+	int ret = ni_retire_peer(tx, macid, false);
+	u8 owner;
+	bool idle;
+
+	if (ret != -EAGAIN || !READ_ONCE(tx->ni.retire_quiescing)) return ret;
+	owner = READ_ONCE(tx->ni.retire_macid);
+	if (!owner) return ret;
+	/* The PE and RPQ progress independently of the wiphy worker. */
+	if (read_poll_timeout(ni_peer_idle, idle, idle, 100, 100000, false, tx, owner))
+		return ret;
+	if (owner != macid) {
+		ret = ni_retire_peer(tx, owner, tx->ni.retire_keep_rx);
+		if (ret) return ret;
+	}
 	return ni_retire_peer(tx, macid, false);
 }
 

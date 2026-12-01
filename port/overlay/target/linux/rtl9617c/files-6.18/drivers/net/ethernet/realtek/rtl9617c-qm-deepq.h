@@ -6,6 +6,7 @@
 
 #define RTL_DQ_BUFFER_BYTES 2048
 #define RTL_DQ_MEMORY_BYTES (RTL_DQ_POOLS * RTL_DQ_BUFFERS * RTL_DQ_BUFFER_BYTES)
+#define RTL_DQ_LAN_BYTES (RTL_DQ_BUFFERS * RTL_DQ_BUFFER_BYTES)
 #define RTL_DQ_EQ_PRIVATE 1
 #define RTL_DQ_EQ_SHARED 2
 
@@ -18,7 +19,8 @@ struct rtl_dq_io {
 
 /* GPL aal-77c/aal_l3qm.c init_DQ_shared_dram, init_empty_buffer_DQ_1;
  * field layouts from the RTL9617C register header. No vendor reserved RAM. */
-static inline int rtl_qm_deepq_prepare(const struct rtl_dq_io *io, unsigned int address)
+static inline int rtl_qm_deepq_prepare(const struct rtl_dq_io *io, unsigned int address,
+	unsigned int lan_address)
 {
 	unsigned int pool, port, voq;
 	unsigned int count = RTL_DQ_BUFFERS;
@@ -28,17 +30,20 @@ static inline int rtl_qm_deepq_prepare(const struct rtl_dq_io *io, unsigned int 
 
 	/* Keep PUC dequeue disabled until the native pools and credits are ready. */
 	io->write(io->context, 0x610c, io->read(io->context, 0x610c) & ~0xffffU);
-	for (pool = 0; pool < RTL_DQ_POOLS; pool++) {
-		unsigned int eq = RTL_DQ_EQ_PRIVATE + pool;
+	for (pool = 0; pool <= RTL_DQ_POOLS; pool++) {
+		unsigned int eq = pool == RTL_DQ_POOLS ? 0 : RTL_DQ_EQ_PRIVATE + pool;
 		unsigned int cfg = 0x61e8 + eq * 20;
+		unsigned int base = eq ? address + pool * RTL_DQ_LAN_BYTES : lan_address;
+		unsigned int first = eq ? RTL_DQ_BID_START + pool * count : RTL9617C_WIFI_BID_END;
 
-		io->write(io->context, cfg, (address + pool * count * RTL_DQ_BUFFER_BYTES) | 1U);
-		io->write(io->context, cfg + 4, (count << 16) | (RTL_DQ_BID_START + pool * count));
+		io->write(io->context, cfg, base | 1U);
+		io->write(io->context, cfg + 4, (count << 16) | first);
 		io->write(io->context, cfg + 8, 5); /* 2KiB, hardware-owned, no CPU refill. */
 		/* Linux coherent allocations use the same CCI alias as native CPU EQs. */
 		io->write(io->context, cfg + 12, 0x61008060);
 		io->write(io->context, cfg + 16, 2);
 	}
+	io->write(io->context, 0x6128, RTL_DQ_EQ_SHARED << 4);
 	io->write(io->context, 0x612c, RTL_DQ_EQ_PRIVATE | (RTL_DQ_EQ_SHARED << 4));
 	io->write(io->context, 0x68f8, (io->read(io->context, 0x68f8) & ~15U) | 10);
 	/* Stock TYFZA1 selects ordinary 2KiB buffers, without jumbo packing. */
@@ -53,8 +58,11 @@ static inline int rtl_qm_deepq_prepare(const struct rtl_dq_io *io, unsigned int 
 	ret = io->indirect(io->context, 0x95b0, 0xc0000003U);
 	if (ret)
 		return ret;
-	for (port = 16; port < 32; port++) {
-		io->write(io->context, 0x6148 + port * 4, 1); /* WAN profile1. */
+	io->write(io->context, 0x95a0, io->read(io->context, 0x95a0) | (0x3ffU << 16));
+	for (port = 8; port < 32; port++) {
+		if (port >= 13 && port < 16)
+			continue;
+		io->write(io->context, 0x6148 + port * 4, port >= 16);
 		io->write(io->context, 0x63c4 + port * 4, 255);
 		io->write(io->context, 0x6444 + port * 8, 0x01010101);
 		io->write(io->context, 0x6448 + port * 8, 0x01010101);
@@ -69,6 +77,24 @@ static inline int rtl_qm_deepq_prepare(const struct rtl_dq_io *io, unsigned int 
 				return ret;
 		}
 	}
+	io->write(io->context, 0xa1c8, io->read(io->context, 0xa1c8) | 0x1f);
 	return 0;
+}
+
+static inline int rtl_qm_lan_dq_rate(const struct rtl_dq_io *io, unsigned int port,
+	unsigned int speed_mbps, unsigned int frame_bytes)
+{
+	unsigned int index = 8 + port, burst = (frame_bytes + 255) / 256;
+	unsigned int min_burst = (speed_mbps + 511) / 512;
+	int ret = io->indirect(io->context, 0x9310, 0x80000000U | index);
+
+	if (ret)
+		return ret;
+	if (burst < min_burst)
+		burst = min_burst;
+	io->write(io->context, 0x9318, (burst << 26) | (speed_mbps << 10));
+	io->write(io->context, 0x9314, (io->read(io->context, 0x9314) & ~0x1ffU) |
+		0x80U | (burst >> 6));
+	return io->indirect(io->context, 0x9310, 0xc0000000U | index);
 }
 #endif

@@ -50,7 +50,7 @@ struct rtl9617c_pon {
  u16 epon_tx_action,epon_holdover_ms[32];
  unsigned long epon_tx_until,epon_holdover_start[32];
  uint64_t epon_llid_epoch[32];
- u32 epon_holdover_pending,epon_holdover_active,epon_holdover_enabled;
+ u32 epon_offline_pending,epon_holdover_active,epon_holdover_enabled;
  struct delayed_work epon_tx_work,epon_holdover_work;
 };
 static unsigned long jiffies;
@@ -76,7 +76,29 @@ static void cancel_delayed_work(struct delayed_work *w) {w->pending=false;}
 '''
 
 kernel_test = r'''
+static void test_resync_after_offline_timeout(bool late_ack) {
+ u32 regs[0x2100/4]={};
+ struct rtl9617c_pon pon={.mac=regs,.mode=1,.llid_count=2,.mpcp_enabled=true,
+  .epon_holdover_enabled=3,.epon_holdover_ms={100,500}};
+ regs[REGISTER_STATUS/4]=3; regs[0x10/4]=BIT(0); jiffies=1000;
+ assert(rtl_mpcp_holdover(&pon,3)==3 && pon.epon_holdover_active==3);
+ offline_timeout=true; jiffies+=100;
+ assert(rtl_mpcp_holdover(&pon,3)==3 && pon.epon_holdover_error==-ETIMEDOUT);
+ assert(regs[OFFLINE/4]==1 && pon.epon_holdover_active==2);
+ regs[0x10/4]=BIT(1);
+ assert(rtl_mpcp_holdover(&pon,3)==3 && !pon.epon_holdover_active);
+ assert(pon.epon_holdover_work.pending && pon.epon_holdover_work.delay==HZ);
+ assert(pon.epon_holdover_error==-ETIMEDOUT && regs[OFFLINE/4]==1);
+ if (late_ack) regs[REGISTER_STATUS/4]=2;
+ offline_timeout=false; jiffies+=HZ;
+ assert(rtl_mpcp_holdover(&pon,regs[REGISTER_STATUS/4])==2);
+ assert(regs[REGISTER_STATUS/4]==2 && regs[OFFLINE/4]==1);
+ assert(!pon.epon_holdover_error && !pon.epon_holdover_work.pending);
+}
+
 int main(void) {
+ test_resync_after_offline_timeout(false);
+ test_resync_after_offline_timeout(true);
  u32 regs[0x2100/4]={}; int gpio=0;
  struct rtl9617c_pon p={.mac=regs,.tx_disable=&gpio,.llid_count=2,
   .traffic_enabled=true,.mpcp_enabled=true,.registered=3,.epon_holdover_enabled=3,
@@ -85,7 +107,7 @@ int main(void) {
  assert(rtl_mpcp_holdover(&p,3)==3 && p.epon_holdover_active==3);
  assert(p.epon_holdover_work.delay==200);
  jiffies=1199; assert(rtl_mpcp_holdover(&p,3)==3);
- regs[0x10/4]=4; assert(rtl_mpcp_holdover(&p,3)==3 && !p.epon_holdover_pending);
+ regs[0x10/4]=4; assert(rtl_mpcp_holdover(&p,3)==3 && !p.epon_holdover_active && !p.epon_offline_pending);
  regs[0x10/4]=1; jiffies=2000; assert(rtl_mpcp_holdover(&p,3)==3);
  jiffies=2200; assert(rtl_mpcp_holdover(&p,3)==2 && p.epon_holdover_active==2);
  assert(regs[OFFLINE/4]==1 && p.epon_holdover_work.delay==400);

@@ -86,7 +86,7 @@ static int rtl_ax_tx_ba_finish(struct rtl_ax_ap *r,unsigned id,unsigned tid){(vo
 static bool rtl_ax_tx_peer_security(int tx,unsigned id,unsigned cam,unsigned key){(void)tx;(void)cam;(void)key;assert(id==7);return true;}
 struct wdev {int netdev;bool use_4addr;};static struct wdev wdev;
 static struct wdev *ieee80211_vif_to_wdev(struct ieee80211_vif *vif){(void)vif;return &wdev;}
-static int rtl_ax_tx_ni_retire_peer(int tx,unsigned id){(void)tx;(void)id;return 0;}
+static int rtl_ax_tx_ni_route(int tx,void *dev,unsigned id){(void)tx;(void)dev;(void)id;return 0;}
 static int rtl_ax_tx_ni_peer(int tx,int dev,unsigned id){(void)tx;(void)dev;assert(id==7);admitted++;return 1;}
 """
 stop = source.split("case IEEE80211_AMPDU_RX_STOP:\n", 1)[1].split("\n\t}\n", 1)[0]

@@ -5,7 +5,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const root = path.resolve(__dirname, '..');
-const resources = path.join(root, 'port/packages/luci-app-tyfza1-pon/htdocs/luci-static/resources');
+const resources = process.argv[2] || path.join(root, 'port/packages/luci-app-tyfza1-pon/htdocs/luci-static/resources');
 const baseclass = { extend: object => object };
 let rpcResults = {};
 const rpc = { declare: spec => () => {
@@ -75,8 +75,9 @@ function text(node) {
 }
 async function main() {
 	const cssRevision = require('node:crypto').createHash('sha256').update(fs.readFileSync(path.join(resources, 'tyfza1/status.css'))).digest('hex').slice(0, 12);
-	assert.equal(status.style().attrs.href, '/luci-static/resources/tyfza1/status.css?v=' + cssRevision,
-		'CSS changes must change the URL so browser caches cannot retain an older ONU layout');
+	assert.equal(status.style().attrs.href, '/luci-static/resources/tyfza1/status.css?v=' +
+		(process.argv[2] ? cssRevision : '__TYFZA1_CSS_REVISION__'),
+		'Build/Prepare substitutes the CSS digest into the source template');
 	assert.match(text(status.card('card', null, [E('p', {}, 'first child'), E('p', {}, 'second child')])), /first child.*second child/);
 	const menu = JSON.parse(fs.readFileSync(path.join(resources, '../../../root/usr/share/luci/menu.d/luci-app-tyfza1-pon.json')));
 	assert.equal(Object.keys(menu).filter(key => key.startsWith('admin/onu/')).length, 7);
@@ -143,9 +144,9 @@ async function main() {
 	assert.notEqual(options.serial_number.rmempty, false);
 	assert.equal(options.serial_number.validate('pon', ''), true);
 	assert.equal(options._network_settings.cfgvalue().attrs.href, '/admin/network/network');
-	assert.equal(options.mode.type, 'richlist');
+	assert.equal(options.mode.type, 'list');
 	assert.equal(options.omcc_version.type, 'richlist');
-	assert.equal(Object.keys(options.mode.values).length, 6);
+	assert.deepEqual(Object.keys(options.mode.values).sort(), ['epon', 'epon-bi10g', 'epon-d10g', 'gpon', 'xgpon', 'xgspon']);
 	assert.equal(options.llid_count.datatype, 'and(uinteger,range(1,32))');
 	for (const [value, expected] of [['1', true], ['32', true], ['08', true], ['1.5', false], ['0', false], ['33', false]]) {
 		const validator = { value, factory: validation, assert: condition => !!condition };
@@ -225,6 +226,19 @@ async function main() {
 			assert.equal(options.password.retain, true);
 			assert.equal(options.ipv6.retain, true);
 			assert.equal(uci.state.changes.network, undefined);
+			uci.state.values.network.lan = { '.name': 'lan', '.type': 'interface', device: 'br-lan' };
+			uci.state.values.network.br = { '.name': 'br', '.type': 'device', type: 'bridge', name: 'br-lan', ports: ['lan1', 'lan2'] };
+			await module.render([null, { ...snapshot, pon: { ports: [{ device: 'lan1', present: true, carrier: '0' }] } },
+				[{ getName: () => 'pon0.42' }]]);
+			assert.equal(options.device.type, 'list');
+			assert.deepEqual(Object.keys(options.device.values).sort(), ['lan1', 'pon0', 'pon0.42']);
+			assert.equal(options.device.validate('wan', 'lan1'), true);
+			uci.state.values.network.br.vlan_filtering = '1';
+			assert.notEqual(options.device.validate('wan', 'lan1'), true);
+			delete uci.state.values.network.br.vlan_filtering;
+			options.device.write('wan', 'lan1');
+			assert.deepEqual(uci.get('network', 'br', 'ports'), ['lan2']);
+			assert.equal(uci.get('network', 'wan', 'device'), 'lan1');
 			for (const [dev, proto] of [['pon0.100.200', 'static'], ['custom-wan', 'custom']]) {
 				config(dev, proto); await module.render([null, snapshot]);
 				assert.equal(uci.get('network', 'wan', 'device'), dev);

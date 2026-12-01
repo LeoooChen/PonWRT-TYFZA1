@@ -133,12 +133,45 @@ static u32 __attribute__((section(".rxq"), noinline, minsize)) rx_frame(
 	return header;
 }
 
-static u32 __attribute__((section(".entry_tail"), noinline)) rx_protocol(const u8 *llc)
+static u32 __attribute__((section(".rxq"), noinline, minsize)) rx_encap_protocol(const u8 *wire, u32 bytes, u32 type)
+{
+	for (u32 tags = 0; tags < 2 && (type == 0x8100 || type == 0x88a8); tags++) {
+		if (bytes < 4 || ((wire[0] & 15) == 15 && wire[1] == 255)) return 0;
+		type = (u32)wire[2] << 8 | wire[3]; wire += 4; bytes -= 4;
+	}
+	if (type == 0x8864) {
+		if (bytes < 8 || wire[0] != 0x11 || wire[1]) return 0;
+		u32 sid = (u32)wire[2] << 8 | wire[3], length = (u32)wire[4] << 8 | wire[5];
+		if (!sid || sid == 65535 || length < 2 || length > bytes - 6 || wire[6]) return 0;
+		type = wire[7] == 0x21 ? 0x0800 : wire[7] == 0x57 ? 0x86dd : 0;
+		wire += 8; bytes = length - 2;
+	}
+	u32 protocol, payload;
+	if (type == 0x0800) {
+		if (bytes < 20 || wire[0] != 0x45 || (wire[6] & 0xbf) || wire[7]) return 0;
+		u32 length = (u32)wire[2] << 8 | wire[3];
+		if (length < 20 || length > bytes) return 0;
+		protocol = wire[9]; payload = length - 20; wire += 20;
+	} else if (type == 0x86dd) {
+		if (bytes < 40 || wire[0] >> 4 != 6) return 0;
+		payload = (u32)wire[4] << 8 | wire[5];
+		if (payload > bytes - 40) return 0;
+		protocol = wire[6]; wire += 40;
+	} else return 0;
+	if (protocol == 17) return payload >= 8 && ((u32)wire[4] << 8 | wire[5]) == payload;
+	if (protocol != 6 || payload < 20) return 0;
+	u32 header = (wire[12] >> 4) * 4;
+	return header >= 20 && header <= payload;
+}
+
+static u32 __attribute__((section(".rxq"), noinline)) rx_protocol(const u8 *llc, const u8 *wire, u32 bytes)
 {
 	if (((const struct packed_word *)llc)->value != 0x0003aaaa) return 0;
 	u32 type = ((const struct packed_word *)(llc + 4))->value;
 	if (type == 0x00080000) return llc[8] == 0x45 && (llc[17] == 6 || llc[17] == 17);
-	return type == 0xdd860000 && (llc[8] >> 4) == 6 && (llc[14] == 6 || llc[14] == 17);
+	if (type == 0xdd860000) return (llc[8] >> 4) == 6 && (llc[14] == 6 || llc[14] == 17);
+	if (type != 0x64880000 && type != 0x00810000 && type != 0xa8880000) return 0;
+	return rx_encap_protocol(wire + 8, bytes - 8, (u32)llc[6] << 8 | llc[7]);
 }
 
 /* RXBD shift and A-MSDU padding keep Ethernet headers halfword aligned.
@@ -281,7 +314,7 @@ static u32 __attribute__((section(".rxq"), noinline)) rx_uplink(
 		/* LLC + IPv4 + UDP is 36 bytes, producing a 42-byte NI frame. */
 		const u8 *destination = frame + (client ? 4 : 16);
 		if (body < 36 || body + 6 > 2048 || (destination[0] & 1) ||
-		    !rx_protocol(rx_prefix(sub_prefix, data, 5))) return 0;
+		    !rx_protocol(rx_prefix(sub_prefix, data, 5), data, body)) return 0;
 		u8 *addresses = (u8 *)plan[0].addresses;
 		header_copy(addresses, destination, 6);
 		header_copy(addresses + 6, frame + (client ? 16 : 10), 6);
@@ -289,14 +322,15 @@ static u32 __attribute__((section(".rxq"), noinline)) rx_uplink(
 	} else {
 		frames = 0;
 		while (offset < body) {
-			if (body - offset < 14) return 0;
+			if (body - offset < 14 + 36) return 0;
 			if (frames == available) {
 				mailbox[111]++;
 				return available == 63 ? 0 : RX_NI_BUSY;
 			}
 			u8 *sub = rx_prefix(sub_prefix, data + offset, 9);
 			u32 bytes = (u32)sub[12] << 8 | sub[13];
-			if (bytes < 36 || bytes + 6 > 2048 || bytes > body - offset - 14 || (sub[0] & 1) || !rx_protocol(sub + 14)) return 0;
+			if (bytes < 36 || bytes + 6 > 2048 || bytes > body - offset - 14 || (sub[0] & 1) ||
+			    !rx_protocol(sub + 14, data + offset + 14, bytes)) return 0;
 			/* Three-address STA receives sources behind the AP, addressed to self. */
 			if (client ? !mac_equal(sub, frame + 4) : !mac_equal(sub + 6, frame + 10)) return 0;
 			plan[frames].addresses[0] = ((const struct packed_word *)sub)->value;

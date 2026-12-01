@@ -1,0 +1,53 @@
+--- a/net/mac80211/scan.c
++++ b/net/mac80211/scan.c
+@@ -550,6 +550,20 @@
+ }
+ EXPORT_SYMBOL(ieee80211_scan_completed);
+ 
++/* A driver that cannot withdraw offloaded traffic may report an aborted
++ * scan from sw_scan_start(). Unwind it before stopping queues or beaconing. */
++static bool ieee80211_prep_sw_scan(struct ieee80211_local *local,
++				   struct ieee80211_sub_if_data *sdata)
++{
++	drv_sw_scan_start(local, sdata, local->scan_addr);
++	if (!test_bit(SCAN_ABORTED, &local->scanning))
++		return true;
++
++	wiphy_delayed_work_cancel(local->hw.wiphy, &local->scan_work);
++	drv_sw_scan_complete(local, sdata);
++	return false;
++}
++
+ static int ieee80211_start_sw_scan(struct ieee80211_local *local,
+ 				   struct ieee80211_sub_if_data *sdata)
+ {
+@@ -570,7 +584,8 @@
+ 	 * nullfunc frames and probe requests will be dropped in
+ 	 * ieee80211_tx_h_check_assoc().
+ 	 */
+-	drv_sw_scan_start(local, sdata, local->scan_addr);
++	if (!ieee80211_prep_sw_scan(local, sdata))
++		return -EBUSY;
+ 
+ 	local->leave_oper_channel_time = jiffies;
+ 	local->next_scan_state = SCAN_DECISION;
+@@ -842,7 +857,10 @@
+ 
+ 		/* Notify driver scan is starting, keep order of operations
+ 		 * same as normal software scan, in case that matters. */
+-		drv_sw_scan_start(local, sdata, local->scan_addr);
++		if (!ieee80211_prep_sw_scan(local, sdata)) {
++			rc = -EBUSY;
++			goto out;
++		}
+ 
+ 		ieee80211_configure_filter(local); /* accept probe-responses */
+ 
+@@ -878,6 +896,7 @@
+ 		rc = ieee80211_start_sw_scan(local, sdata);
+ 	}
+ 
++ out:
+ 	if (rc) {
+ 		kfree(local->hw_scan_req);
+ 		local->hw_scan_req = NULL;

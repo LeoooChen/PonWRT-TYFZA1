@@ -1,0 +1,137 @@
+--- a/net/mac80211/tx.c
++++ b/net/mac80211/tx.c
+@@ -330,11 +330,12 @@
+ 	return TX_CONTINUE;
+ }
+ 
+-/* Under radio-wide PS memory pressure, make room for group traffic by
++/* Under radio-wide PS memory pressure, make room for new traffic by
+  * dropping one buffered frame per interface and station. */
+-static void purge_old_ps_buffers(struct ieee80211_local *local)
++static int purge_old_ps_buffers(struct ieee80211_local *local, int needed,
++				bool keep_one)
+ {
+-	int purged = 0;
++	int purged = 0, freed = 0;
+ 	struct sk_buff *skb;
+ 	struct ieee80211_sub_if_data *sdata;
+ 	struct sta_info *sta;
+@@ -351,10 +352,13 @@
+ 
+ 		skb = skb_dequeue(&ps->bc_buf);
+ 		if (skb) {
++			freed += skb->truesize;
+ 			ieee80211_ps_uncharge(local, NULL, skb);
+ 			local->total_ps_buffered--;
+ 			purged++;
+ 			ieee80211_free_txskb(&local->hw, skb);
++			if (needed && freed >= needed)
++				goto out;
+ 		}
+ 	}
+ 
+@@ -363,21 +367,39 @@
+ 	 * AC that has frames at all.
+ 	 */
+ 	list_for_each_entry_rcu(sta, &local->sta_list, list) {
+-		int ac;
++		int ac, highest = IEEE80211_AC_VO;
+ 
+-		for (ac = IEEE80211_AC_BK; ac >= IEEE80211_AC_VO; ac--) {
+-			skb = skb_dequeue(&sta->ps_tx_buf[ac]);
++		/* Prefer donors with spare frames. Preserve the last frame of
++		 * their highest-priority nonempty AC on the first pass. */
++		while (keep_one && highest < IEEE80211_AC_BK &&
++		       skb_queue_empty_lockless(&sta->ps_tx_buf[highest]))
++			highest++;
++
++		for (ac = IEEE80211_AC_BK; ac >= highest; ac--) {
++			struct sk_buff_head *q = &sta->ps_tx_buf[ac];
++			unsigned long flags;
++
++			spin_lock_irqsave(&q->lock, flags);
++			skb = !keep_one || ac != highest || skb_queue_len(q) > 1 ?
++				__skb_dequeue(q) : NULL;
++			spin_unlock_irqrestore(&q->lock, flags);
+ 			if (skb) {
++				freed += skb->truesize;
+ 				ieee80211_ps_uncharge(local, sta, skb);
+ 				local->total_ps_buffered--;
+ 				purged++;
+ 				ieee80211_free_txskb(&local->hw, skb);
++				sta_info_recalc_tim(sta);
++				if (needed && freed >= needed)
++					goto out;
+ 				break;
+ 			}
+ 		}
+ 	}
+ 
++out:
+ 	ps_dbg_hw(&local->hw, "PS buffers full - purged %d frames\n", purged);
++	return freed;
+ }
+ 
+ static ieee80211_tx_result
+@@ -440,7 +462,7 @@
+ 		}
+ 	}
+ 	if (!ieee80211_ps_charge(tx->local, NULL, tx->skb)) {
+-		purge_old_ps_buffers(tx->local);
++		purge_old_ps_buffers(tx->local, 0, false);
+ 		if (!ieee80211_ps_charge(tx->local, NULL, tx->skb))
+ 			return TX_DROP;
+ 	}
+@@ -465,6 +487,24 @@
+ 	return 1;
+ }
+ 
++/* Reclaim only the initial shortfall. Other senders may reserve memory while
++ * ps_lock is dropped, so bound the work and retry admission under the lock. */
++static void reclaim_first_ps_frame(struct ieee80211_local *local, int bytes)
++{
++	int needed = atomic_read(&local->ps_buffered_bytes) -
++		(IEEE80211_PS_RADIO_BYTES - bytes);
++
++	while (needed > 0) {
++		int freed = purge_old_ps_buffers(local, needed, true);
++
++		if (!freed)
++			freed = purge_old_ps_buffers(local, needed, false);
++		if (!freed)
++			break;
++		needed -= freed;
++	}
++}
++
+ static ieee80211_tx_result
+ ieee80211_tx_h_unicast_ps_buf(struct ieee80211_tx_data *tx)
+ {
+@@ -481,6 +521,7 @@
+ 		      test_sta_flag(sta, WLAN_STA_PS_DELIVER)) &&
+ 		     !(info->flags & IEEE80211_TX_CTL_NO_PS_BUFFER))) {
+ 		int ac = skb_get_queue_mapping(tx->skb);
++		bool retried = false;
+ 
+ 		if (ieee80211_is_mgmt(hdr->frame_control) &&
+ 		    !ieee80211_is_bufferable_mmpdu(tx->skb)) {
+@@ -491,6 +532,7 @@
+ 		ps_dbg(sta->sdata, "STA %pM aid %d: PS buffer for AC %d\n",
+ 		       sta->sta.addr, sta->sta.aid, ac);
+ 
++retry:
+ 		/* sync with ieee80211_sta_ps_deliver_wakeup */
+ 		spin_lock(&sta->ps_lock);
+ 		/*
+@@ -523,6 +565,11 @@
+ 			}
+ 			if (!old) {
+ 				spin_unlock(&sta->ps_lock);
++				if (!retried && !atomic_read(&sta->ps_buffered_bytes)) {
++					retried = true;
++					reclaim_first_ps_frame(local, tx->skb->truesize);
++					goto retry;
++				}
+ 				sta_info_recalc_tim(sta);
+ 				return TX_DROP;
+ 			}

@@ -133,6 +133,7 @@ void rtl_pon_xgpon_stop_locked(struct rtl9617c_pon *pon)
 		rtl_pon_itu_paths_invalidate(pon, pon->mode);
 		pon->xgpon_enabled = false;
 		pon->itu_line_epoch++;
+		pon->xgpon_aes = (struct rtl_xgpon_omcc_aes){};
 		pon->xgpon_omcc_ready = false;
 		pon->xgpon_key_valid = 0;
 		pon->xgpon_key_state = 0;
@@ -188,6 +189,7 @@ int rtl_pon_xgpon_activation_locked(struct rtl9617c_pon *pon, bool enable)
 	}
 	pon->xgpon_enabled = true;
 	pon->xgpon_omcc_ready = false;
+	pon->xgpon_aes = (struct rtl_xgpon_omcc_aes){};
 	pon->xgpon_activation_error = 0;
 	pon->xgpon_health_state = ~0U;
 	pon->xgpon_health_at = jiffies + HZ;
@@ -266,6 +268,7 @@ static int rtl_xgpon_mac_snapshot_locked(struct rtl9617c_pon *pon, const struct 
 	pon->xgpon_enabled = false;
 	rtl_pon_dying_gasp_stop(pon);
 	pon->itu_line_epoch++;
+	pon->xgpon_aes = (struct rtl_xgpon_omcc_aes){};
 	pon->xgpon_omcc_ready = false;
 	pon->omci_master_key_valid = false;
 	pon->xgpon_key_valid = 0;
@@ -449,6 +452,21 @@ static unsigned int rtl_xgpon_health_check(struct rtl9617c_pon *pon, u32 state)
 	return 0;
 }
 
+static int rtl_xgpon_update_omcc_aes(struct rtl9617c_pon *pon, const struct rtl_dq_io *io, bool toggle)
+{
+	struct rtl_xgpon_omcc_aes *update = &pon->xgpon_aes;
+
+	if (!update->error)
+		update->was_ready = pon->xgpon_omcc_ready;
+	if (toggle)
+		update->target ^= 1;
+	update->error = rtl_xgpon_omcc_aes_apply(io, update);
+	pon->xgpon_omcc_ready = !update->error && update->was_ready;
+	if (!update->error)
+		*update = (struct rtl_xgpon_omcc_aes){};
+	return update->error;
+}
+
 void rtl_pon_xgpon_health(struct work_struct *work)
 {
 	struct rtl9617c_pon *pon = container_of(to_delayed_work(work), struct rtl9617c_pon, xgpon_health_work);
@@ -518,6 +536,17 @@ void rtl_pon_xgpon_health(struct work_struct *work)
 	if (!reason && time_after_eq(jiffies, pon->xgpon_health_at)) {
 		pon->xgpon_health_at = jiffies + HZ;
 		reason = rtl_xgpon_health_check(pon, state);
+	}
+	if (!reason && state == 3 && pon->xgpon_aes.error &&
+	    !(readl(pon->mac + 0x4d28) & readl(pon->mac + 0x4d2c))) {
+		ret = rtl_xgpon_update_omcc_aes(pon, &io, false);
+		if (ret)
+			goto backoff;
+		if (pon->xgpon_omcc_ready && pon->xgpon_key_ready) {
+			netif_carrier_on(pon->omci_device);
+			rtl_pon_dying_gasp_prepare(pon);
+		}
+		rtl_pon_itu_carrier(pon);
 	}
 	if (!reason)
 		goto reschedule;
@@ -594,6 +623,7 @@ void rtl_pon_xgpon_irq(struct rtl9617c_pon *pon)
 		rtl_pon_dying_gasp_stop(pon);
 		pon->itu_line_epoch++;
 		pon->xgpon_omcc_ready = false;
+		pon->xgpon_aes = (struct rtl_xgpon_omcc_aes){};
 		if (pon->itu_paths_ready)
 			rtl_pon_itu_paths_invalidate(pon, pon->mode);
 		pon->omci_master_key_valid = false;
@@ -626,6 +656,7 @@ void rtl_pon_xgpon_irq(struct rtl9617c_pon *pon)
 		if (packet[2] == 3 && !memcmp(packet + 6, pon->xgpon_serial, 8)) {
 			unsigned int index, onu_id = get_unaligned_be16(packet + 4);
 
+			pon->xgpon_aes = (struct rtl_xgpon_omcc_aes){};
 			pon->xgpon_omcc_ready = false;
 			/* Stock assigns unencrypted OMCC XGEMs1..7 to the actual ONU-ID. */
 			for (index = 1; index < 8; index++) {
@@ -650,10 +681,8 @@ void rtl_pon_xgpon_irq(struct rtl9617c_pon *pon)
 	if (plmp & (BIT(5) | BIT(6) | BIT(7)))
 		rtl_pon_xgpon_key_irq(pon, plmp, key_control);
 	if (dsfp & BIT(5)) {
-		ret = rtl_xgpon_omcc_aes_toggle(&io);
+		ret = rtl_xgpon_update_omcc_aes(pon, &io, true);
 		if (ret) {
-			pon->xgpon_activation_error = ret;
-			pon->xgpon_omcc_ready = false;
 			rtl_pon_dying_gasp_stop(pon);
 			dev_err(pon->dev, "XGTC OMCC AES mode update failed: %d\n", ret);
 		}

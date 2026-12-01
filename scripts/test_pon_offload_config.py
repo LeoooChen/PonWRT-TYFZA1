@@ -30,12 +30,15 @@ with tempfile.TemporaryDirectory(dir=root/'artifacts',prefix='pon-offload-') as 
     assert get('firewall.@defaults[0].forward')=='REJECT' and get('firewall.custom.input')=='DROP'
     action=work/'action.sh';action.write_text(offload.replace('/sys/bus/platform/devices/4f5500000.pon',str(device))+'\noffload\n')
     subprocess.run(['sh',str(action)],env=env,check=True);assert fe.read_text()=='1\n'
+    (config/'pon').write_text("config pon 'pon'\n option enabled '0'\n")
+    subprocess.run(['sh',str(action)],env=env,check=True);assert fe.read_text()=='lan-1\n'
     subprocess.run(cli+['set','firewall.@defaults[0].flow_offloading_hw=0'],check=True)
     subprocess.run(cli+['commit','firewall'],check=True)
     fe.write_text('available=1 enabled=1\n')
     subprocess.run(['sh',str(script)],env=env,check=True)
     assert get('firewall.@defaults[0].flow_offloading_hw')=='0'
-    subprocess.run(['sh',str(action)],env=env,check=True);assert fe.read_text()=='0\n'
+    subprocess.run(['sh',str(action)],env=env,check=True);assert fe.read_text()=='lan-0\n'
+    (config/'pon').unlink()
     subprocess.run(cli+['set','firewall.@defaults[0].flow_offloading_hw=1'],check=True)
     subprocess.run(cli+['set','firewall.@defaults[0].flow_offloading=0'],check=True)
     subprocess.run(['sh',str(action)],env=env,check=True);assert fe.read_text()=='0\n'

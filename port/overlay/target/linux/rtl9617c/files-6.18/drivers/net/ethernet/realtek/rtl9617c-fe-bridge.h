@@ -174,8 +174,9 @@ static unsigned int fe_bridge_forwarded(void *private,struct sk_buff *skb,
  if(!saved || !saved->port || !state->out || saved->epoch!=(u32)atomic_read(&bridge->epoch) ||
     fe_bridge_frame(skb,&packet.output))return NF_ACCEPT;
  physical=fe_bridge_physical(state->out,&packet.output,skb->priority);
+ if(!physical || physical->ifindex==saved->ingress)return NF_ACCEPT;
  brdev=netdev_master_upper_dev_get_rcu(state->out);
- if(!physical || !brdev || !netif_is_bridge_master(brdev))return NF_ACCEPT;
+ if(!brdev || !netif_is_bridge_master(brdev))return NF_ACCEPT;
  packet.input=*saved;
  packet.output.port=state->out->ifindex;
  packet.egress=physical->ifindex;
@@ -239,7 +240,8 @@ static int fe_bridge_learn(struct rtl_fe_bridge *bridge,const struct fe_bridge_p
  data.key=(struct rtl_fe_ipv4_key){.ingress=data.input->source,.llid=data.input->llid,
   .mask=data.input->wifi_id?58:59};
  data.action=(struct rtl_fe_ipv4_action){.bridge=1,.destination=data.output->destination,
-  .deep_queue=data.output->destination>=32,.check_mask=data.key.mask};
+  .deep_queue=data.output->destination>=32 || (data.input->wifi_id && data.output->destination<FE_LAN_PORTS),
+  .check_mask=data.key.mask};
  data.ethernet_protocol=packet->input.protocol;
  data.pppoe_input=packet->input.protocol==ETH_P_PPP_SES;
  data.pppoe_session=packet->input.session;

@@ -22,6 +22,8 @@ with tempfile.TemporaryDirectory(prefix='luci-feedback-') as directory:
     subprocess.run(['git', 'init', '-q', str(luci)], check=True)
     for _ in range(2):
         subprocess.run(['sh', str(root / 'port/scripts/apply-luci-patches.sh'), str(work)], check=True)
+    subprocess.run(['node', str(root / 'scripts/test_immortalwrt_ui.js'), str(luci /
+        'applications/luci-app-package-manager/htdocs/luci-static/resources/view/package-manager.js')], check=True)
     wireless = (luci / 'modules/luci-mod-network/htdocs/luci-static/resources/view/network/wireless.js').read_text()
     for path in paths:
         if path.endswith('.js'):
@@ -64,7 +66,13 @@ assert.deepEqual(results.map(r=>r.bssid), ['b','c','a','unknown-zero',
         assert "if (!singleRole) mode.value('" + mode + "'" in wireless
     assert "replace.default = '1';\n\t\t\t\treplace.readonly = true;" in wireless
     header = (luci / 'modules/luci-base/ucode/template/header.ut').read_text()
-    assert '-tyfza1-r5' in header
+    assert '-tyfza1-r6' in header
+    network_js = (luci / 'modules/luci-base/htdocs/luci-static/resources/network.js').read_text()
+    channel_js = (luci / 'modules/luci-mod-status/htdocs/luci-static/resources/view/status/channel_analysis.js').read_text()
+    base_po = (luci / 'modules/luci-base/po/zh_Hans/base.po').read_text()
+    for text in (network_js, wireless, channel_js, base_po):
+        for forbidden in ('scan_pause', 'Pause hotspot and scan', 'radar detection', '暂停热点'):
+            assert forbidden not in text, f'Unexpected prompt {forbidden!r}'
     backend = (luci / 'modules/luci-base/root/usr/share/rpcd/ucode/luci').read_text()
     start = backend.index('result.wifi_single_role = {};')
     capability = backend[start:backend.index("if (access('/usr/sbin/hostapd'))", start)]

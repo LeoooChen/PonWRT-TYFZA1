@@ -140,7 +140,8 @@ int rtl_pon_fe_configure_locked(struct rtl9617c_pon *pon,bool enable)
  mutex_lock(&pon->lock);
  if(enable && (!pon->pdc_configured || !pon->puc_configured ||
                (rtl_pon_mode_is_epon(pon->mode) && !pon->traffic_enabled))) {
-  ret=-EAGAIN;
+  /* LAN and Wi-Fi can forward before any optical service is provisioned. */
+  ret=rtl9617c_ni_fe_enable(pon->ni_dev);
   goto unlock;
  }
  if(enable) {

@@ -303,7 +303,7 @@ static ssize_t activation_show(struct device *dev, struct device_attribute *attr
 	if (pon->mode == RTL_PON_XGPON || pon->mode == RTL_PON_XGSPON) {
 		size = sysfs_emit(buf, "enabled=%u omcc=%u omcc_onu_id=%u omcc_gem=%u error=%d irq_count=%llu last_irq=%08x key_ready=%u key_state=%u active_key=%u key_reports=%llu tk4=%llu tk5=%llu recovering=%u last_events=%08x deactivations=%llu mac_resets=%llu reset_reason=%u health_matches=%u restore_pending=%u dying_gasp_ready=%u dying_gasp_tx=%llu dying_gasp_error=%d\n",
 			pon->xgpon_enabled, pon->xgpon_omcc_ready, pon->xgpon_omcc_id,
-			pon->xgpon_omcc_id, pon->xgpon_activation_error, pon->xgpon_irq_count,
+			pon->xgpon_omcc_id, pon->xgpon_activation_error ?: pon->xgpon_aes.error, pon->xgpon_irq_count,
 			pon->xgpon_last_irq, pon->xgpon_key_ready, pon->xgpon_key_state,
 			pon->xgpon_active_key + 1, pon->xgpon_key_reports, pon->xgpon_key_tk4,
 			pon->xgpon_key_tk5, pon->xgpon_recover, pon->xgpon_last_transitions,
@@ -661,12 +661,16 @@ static ssize_t fe_store(struct device *device,struct device_attribute *attribute
  const char *buffer,size_t count)
 {
  struct rtl9617c_pon *pon=dev_get_drvdata(device);
- bool enable;
- int ret=kstrtobool(buffer,&enable);
+ bool enable,lan_only=sysfs_streq(buffer,"lan-1") || sysfs_streq(buffer,"lan-0");
+ int ret=kstrtobool(lan_only?buffer+4:buffer,&enable);
 
  if(ret)return ret;
  mutex_lock(&pon->control_lock);
- ret=rtl_pon_fe_configure_locked(pon,enable);
+ /* Ethernet WAN uses the same NI engine, without owning any optical maps. */
+ if(lan_only && (enable || !pon->fe_enabled))
+  ret=enable?rtl9617c_ni_fe_enable(pon->ni_dev):rtl9617c_ni_fe_disable(pon->ni_dev);
+ else
+  ret=rtl_pon_fe_configure_locked(pon,enable);
  mutex_unlock(&pon->control_lock);
  return ret?ret:count;
 }

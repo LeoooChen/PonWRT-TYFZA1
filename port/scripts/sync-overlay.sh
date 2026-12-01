@@ -40,10 +40,12 @@ cp "$PORT/host-patches/131-iwinfo-ap-scan.patch" \
 cp "$PORT/host-patches/132-iwinfo-scan-timeout.patch" \
     "$TREE/package/network/utils/iwinfo/patches/132-iwinfo-scan-timeout.patch"
 mkdir -p "$TREE/package/system/rpcd/patches"
-cp "$PORT/host-patches/132-rpcd-scan-pause.patch" \
-    "$TREE/package/system/rpcd/patches/132-rpcd-scan-pause.patch"
+rm -f "$TREE/package/system/rpcd/patches/132-rpcd-scan-pause.patch"
 cp "$PORT/host-patches/133-rpcd-async-scan.patch" \
     "$TREE/package/system/rpcd/patches/133-rpcd-async-scan.patch"
+mkdir -p "$TREE/package/system/apk/patches" "$TREE/package/libs/uclient/patches"
+cp "$PORT/host-patches/192-apk-openwrt-mirror.patch" "$TREE/package/system/apk/patches/"
+cp "$PORT/host-patches/193-uclient-connect-message.patch" "$TREE/package/libs/uclient/patches/"
 # iperf3 GRO uses the per-stream blocking receive worker, like ordinary UDP.
 if [ -d "$TREE/feeds/packages/net/iperf3" ]; then
     mkdir -p "$TREE/feeds/packages/net/iperf3/patches"
@@ -66,11 +68,11 @@ printf 'CONFIG_VERSION_REPO="https://downloads.openwrt.org/snapshots"\nCONFIG_SI
 # Keep the common plugin dependencies in existing and custom build configs.
 while IFS= read -r setting; do
     case "$setting" in
-        CONFIG_PACKAGE_*=y)
-            option=${setting%%=*}
-            sed -i "/^$option=/d; /^# $option is not set$/d" "$TREE/.config"
-            printf '%s\n' "$setting" >> "$TREE/.config"
-            ;;
+        CONFIG_PACKAGE_*=y) option=${setting%%=*} ;;
+        '# CONFIG_PACKAGE_'*' is not set') option=${setting#\# }; option=${option%% *} ;;
+        *) continue ;;
     esac
+    sed -i "/^$option=/d; /^# $option is not set$/d" "$TREE/.config"
+    printf '%s\n' "$setting" >> "$TREE/.config"
 done < "$PORT/configs/tyfza1-compat.config"
 echo "Applied RTL9617C overlay to $TREE at $PIN"

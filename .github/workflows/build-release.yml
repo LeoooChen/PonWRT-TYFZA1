@@ -156,7 +156,7 @@ jobs:
               --notes-file "$RUNNER_TEMP/release-notes.md"
           fi
           gh release upload "$RELEASE_TAG" artifacts/release/sysupgrade.bin \
-            artifacts/release/tyfza1-telnet-install.tar.gz artifacts/release/SHA256SUMS \
+            artifacts/release/tyfza1-telnet-install.tar.gz artifacts/release/tyfza1-apk.tar.gz artifacts/release/SHA256SUMS \
             artifacts/release/COPYING artifacts/release/PonWRT-TYFZA1-source.tar.gz \
             --repo "$GITHUB_REPOSITORY" --clobber
           gh release edit "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --draft=false --prerelease=false --latest \

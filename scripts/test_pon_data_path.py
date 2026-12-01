@@ -54,7 +54,7 @@ struct rtl9617c_pon {
     struct net_device *oam_devices[32],*data_devices[32],*omci_device;
     struct rtl9617c_ni_endpoint oam_endpoint;
     unsigned int llid_count,last_oam_llid,last_oam_source,registered;
-    unsigned int epon_holdover_active;
+    unsigned int epon_holdover_active,epon_offline_pending;
     int pdc_error;
     enum rtl_pon_mode mode;
     bool traffic_enabled,mpcp_enabled,pdc_configured,puc_configured;
@@ -125,6 +125,10 @@ int main(void) {
         assert(data&&data->port.llid==i&&!data->port.control&&data->carrier);
         pon.oam_devices[i]->running=data->running=true;
     }
+    pon.epon_offline_pending=BIT(0);rtl_pon_oam_carrier(&pon);
+    assert(!pon.oam_devices[0]->carrier && !pon.data_devices[0]->carrier);
+    assert(pon.oam_devices[1]->carrier && pon.data_devices[1]->carrier);
+    pon.epon_offline_pending=0;rtl_pon_oam_carrier(&pon);
     for(unsigned int i=0;i<128;i++)ethernet[i]=i;
     ethernet[12]=0x81;ethernet[13]=0;ethernet[14]=0;ethernet[15]=100;
     /* Eight/four queue modes preserve every byte and select all 32 LLIDs. */

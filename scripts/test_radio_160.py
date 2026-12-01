@@ -68,7 +68,8 @@ static const struct rtl_ax_io io={.read32=read32,.write32=write32};
 '''
 for file, name in [('channel.h', 'rtl_ax_channel'), ('board-cal.h', 'rtl_ax_board_cal'),
                    ('trim.h', 'rtl_ax_trim'), ('tssi-de.h', 'rtl_ax_tssi_de'),
-                   ('dig.h', 'rtl_ax_dig_unit'), ('dig.h', 'rtl_ax_dig')]:
+                   ('dig.h', 'rtl_ax_dig_unit'), ('dig.h', 'rtl_ax_dig'),
+                   ('environment.h', 'rtl_ax_environment')]:
     source += structure(file, name)
 for file, names in [('channel.h', ('rtl_ax_channel_field', 'rtl_ax_channel_primary_index', 'rtl_ax_channel_txsc')),
                     ('c-iqk.h', ('rtl_ax_c_iqk_rxclock',)),
@@ -80,7 +81,7 @@ for file, names in [('channel.h', ('rtl_ax_channel_field', 'rtl_ax_channel_prima
 source += '''
 struct ieee80211_vif {unsigned type;};
 #define NL80211_IFTYPE_MESH_POINT 7
-struct rtl_ax_ap {struct ieee80211_vif *ap_vif;struct rtl_ax_channel channel;unsigned int chip;struct {unsigned int band;}band;};
+struct rtl_ax_ap {struct ieee80211_vif *ap_vif;struct rtl_ax_channel channel;unsigned int chip;struct {unsigned int band;}band;struct rtl_ax_environment environment;};
 struct ieee80211_sta_he_cap {
  bool has_he;
  struct {u16 rx_mcs_80,rx_mcs_160;} he_mcs_nss_supp;
