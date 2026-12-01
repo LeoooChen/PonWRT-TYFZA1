@@ -35,7 +35,10 @@ static struct rtl_fe_bridge *fe_bridge_start(struct rtl_fe *fe);
 static void fe_bridge_stop(struct rtl_fe_bridge *bridge);
 static void fe_bridge_invalidate_pending(struct rtl_fe_bridge *bridge);
 
-#define FE_INTERFACES 64
+/* RTL9617C 的 EIF 表访问地址只有 5 位：32..63 会别名覆盖 0..31。
+ * action 的 6 位索引字段不是表容量；限制的是出口配方槽，不是硬件流数量。
+ * 配方一致的后续连接仍由 fe_interface_get 共享槽，继续走硬件转发。 */
+#define FE_INTERFACES 32
 #define FE_COUNTERS 32
 #define FE_SOURCE_MACS 15
 #define FE_LAN_PORTS 5
@@ -439,10 +442,10 @@ static int fe_source_put(struct rtl_fe *fe,unsigned int index)
  if(!ret)fe->source_macs[index].users=0;
  return ret;
 }
-/* L3 output interfaces select a source MAC; they are not flow-table slots.
- * TYFZA1 has independent MIBs at0..31;32..63 read the same aggregate.
- * Counted flows own one interface MIB. Further flows share its MAC selection
- * with their action counter bit clear, so they cannot pollute that flow MIB. */
+/* EIF 保存源 MAC 与 PPPoE 出口配方，只有 32 个物理槽，不等于只有 32 条流。
+ * 有独立计数器的流拥有一个槽的 MIB；槽满后，只共享 source_mac 与 pppoe
+ * 都匹配的已有槽；已有计数 owner 时，新流不启用计数，避免污染原 MIB。
+ * 严禁把 32..63 当新槽：5 位硬件地址会改写另一条活跃流的出口配方。 */
 static int fe_interface_get(struct rtl_fe *fe,struct rtl_fe_flow *flow)
 {
  struct rtl_fe_interface *interface;
