@@ -2,7 +2,7 @@
 
 # PonWRT-TYFZA1
 
-**天翼 TYFZA1 光猫的原生 OpenWrt 固件**
+**天翼 TYFZA1 光猫的原生 OpenWrt 固件 · v0.9.1-beta**
 
 PON 光口 · 双频 Wi-Fi 6 · 双 PE 硬件加速 · 单镜像双机型兼容
 
@@ -47,16 +47,20 @@ PON 光口 · 双频 Wi-Fi 6 · 双 PE 硬件加速 · 单镜像双机型兼容
 
 ## 性能实测
 
+**v0.9.1-beta**　5 GHz HE160 单流下行实测，TYFZA1 向 Mac 发送，接收端统计 25 秒。UDP 固定 CPU1 为 1,965.80 Mbps，固定 CPU2 为 1,979.01 Mbps，TCP 固定 CPU1 为 1,757.39 Mbps。
+
+### v0.9.0-beta 历史实测
+
 > 测试条件：Mac 通过 5 GHz Wi-Fi 6（160 MHz）连接运行 `v0.9.0-beta` 的 TYFZA1；iperf3 为单流 20 秒测试，取正式固件记录的最高接收端均值。
 
-### iperf3 单流吞吐
+#### iperf3 单流吞吐
 
 | 协议 | 上行 · Mac → TYFZA1（Mbps） | 下行 · TYFZA1 → Mac（Mbps） |
 | :--- | ---: | ---: |
 | **TCP** | **1710.6** | **1766.2** |
 | **UDP** | **1920.5** | **1985.5** |
 
-### LibreSpeed 测速
+#### LibreSpeed 测速
 
 下载 **1848 Mbps** · 上传 **1825 Mbps** · 延迟 **2.80 ms** · 抖动 **0.10 ms**
 
@@ -169,7 +173,7 @@ PonWRT-TYFZA1 利用 RTL9617C 内置的两颗 MIPS32 / Taroko 包处理核心（
 工作流会自动获取编译依赖、运行时文件与 FIT 签名材料，无需配置本地环境：
 
 1. **Fork** 本仓库，并在仓库的 **Actions** 页面启用工作流。
-2. 打开 **Build TYFZA1 firmware → Run workflow**，选择目标分支并填写 `release_tag`（例如 `v0.9.0-beta`）。
+2. 打开 **Build TYFZA1 firmware → Run workflow**，选择目标分支并填写 `release_tag`（例如 `v0.9.1-beta`）。
 3. 如需自定义软件包，可将配置文件提交至仓库，并在 `config_file` 中填写相对路径；如需覆写已有 Release，勾选 `replace_release`。
 4. 构建完成后，在 **Releases** 或该次运行的 **Artifacts → firmware-and-build-log** 中下载成品固件。
 
