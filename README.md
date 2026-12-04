@@ -207,6 +207,8 @@ make -C sources/openwrt menuconfig
 
 ## 参与贡献
 
+LAN1 作为 DHCP WAN 时若重连后未能收包，可先采集端口状态和计数器。[LAN1 重连排查](docs/lan1-link-recovery.md)
+
 欢迎通过以下渠道参与项目共建：
 
 - **问题反馈**：在 [GitHub Issues](https://github.com/LeoooChen/PonWRT-TYFZA1/issues) 提交缺陷报告时，请附上固件版本、PON 制式、复现步骤及脱敏日志。
