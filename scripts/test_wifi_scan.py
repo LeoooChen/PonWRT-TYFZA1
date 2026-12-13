@@ -168,7 +168,8 @@ struct rtl_ax_ap {
  struct sk_buff *scan_pending; u32 scan_word0, scan_word1;
  u64 scan_matched, scan_unmatched, scan_received_ns;
  u8 scan_last_bssid[6], scan_last_rpl;
- bool ap_started; unsigned chip; struct { unsigned primary; } channel; void *hw;
+ bool ap_started,mesh_started,sta_associated; u8 sta_bssid[6]; void *sta_vif;
+ unsigned chip; struct { unsigned primary; } channel; void *hw;
  u64 rx_decrypted, mac80211_packets, rx_copy_bytes, rx_prepare_ns, rx_mac80211_ns;
 };
 static bool rtl_ax_datapath_profile;
@@ -180,6 +181,19 @@ static __le16 read_frame_control(const void *p) { __le16 v; memcpy(&v, p, sizeof
 #define get_unaligned(p) read_frame_control(p)
 static bool ieee80211_is_beacon(__le16 fc) { return (fc & 0xfc) == 0x80; }
 static bool ieee80211_is_probe_resp(__le16 fc) { return (fc & 0xfc) == 0x50; }
+static bool ieee80211_is_assoc_req(__le16 fc) { return (fc & 0xfc) == 0; }
+static bool ieee80211_is_reassoc_req(__le16 fc) { return (fc & 0xfc) == 0x20; }
+static bool ether_addr_equal(const u8 *left,const u8 *right) { return !memcmp(left,right,6); }
+struct rtl_ax_station { u8 vendor; };
+struct ieee80211_sta { struct rtl_ax_station drv_priv[1]; };
+static struct ieee80211_sta peer;
+static bool locked;
+static void rcu_read_lock(void) { assert(!locked); locked=true; }
+static void rcu_read_unlock(void) { assert(locked); locked=false; }
+static struct ieee80211_sta *ieee80211_find_sta_by_ifaddr(void *hw,const u8 *addr,const u8 *local) {
+ assert(locked && hw && addr==local+6);
+ return &peer;
+}
 static u64 test_time = 123456;
 static u64 ktime_get_ns(void) { return test_time; }
 static u64 ktime_get_boottime_ns(void) { return 987654; }
@@ -201,11 +215,12 @@ static void rtl_ax_ps_poll(struct rtl_ax_ap *radio, const struct rtl_ax_rx_packe
 }
 '''
 rx_model += '#define get_unaligned_le32 rtl_ax_ap_read32\n' + (root / monitor).with_name('scan.h').read_text()
+rx_model += (root / monitor).with_name('vendor.h').read_text()
 rx_checks = r'''
 int main(void) {
  u8 descriptor[32] = {}, frame[40] = {};
  const unsigned types[] = {0x80, 0x50, 0x08, 0x40, 0xb0, 0xd4};
- struct rtl_ax_ap radio = {};
+ struct rtl_ax_ap radio = {.hw=&peer};
  struct rtl_ax_rx_packet packet = {
   .descriptor=descriptor, .payload=frame, .bytes=sizeof(frame)
  };
@@ -237,6 +252,24 @@ int main(void) {
   cases++;
  }
  packet.skb=NULL; packet.crc_error=false;
+ for(unsigned reassoc=0;reassoc<2;reassoc++) {
+  frame[0]=reassoc?0x20:0;
+  memcpy(frame+10,(u8[]){0x00,0x17,0xf2},3);
+  peer.drv_priv[0].vendor=0;
+  assert(!rtl_ax_monitor_receive(&radio,&packet) && !locked && peer.drv_priv[0].vendor==18);
+ }
+ frame[0]=0x80;
+ radio.ap_started=false;
+ for(unsigned mode=0;mode<3;mode++){
+  radio.mesh_started=mode==2;
+  radio.sta_vif=mode==2?NULL:&peer;
+  radio.sta_associated=mode!=2;
+  frame[16]=mode;
+  assert(!rtl_ax_monitor_receive(&radio,&packet) && radio.scan_pending);
+  rtl_ax_scan_complete_frame(&radio,NULL);
+  assert(!!(received.flag & RX_FLAG_ONLY_MONITOR)==(mode==1));
+ }
+ radio.mesh_started=false;radio.ap_started=true;
  unsigned before=deliveries; packet.bytes=4;
  assert(rtl_ax_monitor_receive(&radio, &packet)==-EINVAL && deliveries==before);
  packet.bytes=sizeof(frame); u32 rate=12U << 16;

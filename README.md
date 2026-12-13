@@ -2,7 +2,7 @@
 
 # PonWRT-TYFZA1
 
-**天翼 TYFZA1 光猫的原生 OpenWrt 固件 · v0.9.2-beta**
+**天翼 TYFZA1 光猫的原生 OpenWrt 固件 · v0.9.3-beta**
 
 PON 光口 · 双频 Wi-Fi 6 · 双 PE 硬件加速 · 单镜像双机型兼容
 
@@ -142,7 +142,7 @@ sysupgrade -n /tmp/sysupgrade.bin
 
 ## 软件包管理
 
-v0.9.2-beta 内置 `ip-full`、`dnsmasq-full` 和 `kmod-dummy`。可用 `ip link add dummy0 type dummy` 创建虚拟接口。
+v0.9.3-beta 内置 `ip-full`、`dnsmasq-full` 和 `kmod-dummy`。可用 `ip link add dummy0 type dummy` 创建虚拟接口。
 
 固件已配置 OpenWrt 官方 snapshot 软件源及签名公钥，可通过 LuCI **「系统 → 软件包」** 或终端直接安装应用：
 
@@ -174,7 +174,7 @@ PonWRT-TYFZA1 利用 RTL9617C 内置的两颗 MIPS32 / Taroko 包处理核心（
 工作流会自动获取编译依赖、运行时文件与 FIT 签名材料，无需配置本地环境：
 
 1. **Fork** 本仓库，并在仓库的 **Actions** 页面启用工作流。
-2. 打开 **Build TYFZA1 firmware → Run workflow**，选择目标分支并填写 `release_tag`（例如 `v0.9.2-beta`）。
+2. 打开 **Build TYFZA1 firmware → Run workflow**，选择目标分支并填写 `release_tag`（例如 `v0.9.3-beta`）。
 3. 如需自定义软件包，可将配置文件提交至仓库，并在 `config_file` 中填写相对路径；如需覆写已有 Release，勾选 `replace_release`。
 4. 构建完成后，在 **Releases** 或该次运行的 **Artifacts → firmware-and-build-log** 中下载成品固件。
 

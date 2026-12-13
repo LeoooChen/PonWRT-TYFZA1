@@ -79,6 +79,18 @@ async function main() {
 		(process.argv[2] ? cssRevision : '__TYFZA1_CSS_REVISION__'),
 		'Build/Prepare substitutes the CSS digest into the source template');
 	assert.match(text(status.card('card', null, [E('p', {}, 'first child'), E('p', {}, 'second child')])), /first child.*second child/);
+	const ports = [
+		{ device: 'lan1', statistics: { rx_dropped: '8', tx_dropped: '2', rx_errors: '0', tx_errors: '0' } },
+		{ device: 'lan4', statistics: { rx_dropped: '0', tx_dropped: '0', rx_errors: '7', tx_errors: '0' } },
+		{ device: 'pon0', statistics: {} }
+	];
+	const cards = ui.ports({ ports, lan_rx_dropped: '52' }).children;
+	assert.match(text(cards[0]), /丢包数 8 \/ 2 错误包数 0 \/ 0/);
+	assert.match(text(cards[1]), /丢包数 0 \/ 0 错误包数 7 \/ 0/);
+	assert.match(text(cards[2]), /丢包数 — \/ — 错误包数 — \/ —/);
+	assert.deepEqual(cards.map(card => card.children.find(node => node.attrs.class === 'tyf-port-traffic')
+		.children.filter(row => row.attrs.class.includes('tyf-port-warn')).map(text)),
+		[['丢包数 8 / 2'], ['错误包数 7 / 0'], []]);
 	const menu = JSON.parse(fs.readFileSync(path.join(resources, '../../../root/usr/share/luci/menu.d/luci-app-tyfza1-pon.json')));
 	assert.equal(Object.keys(menu).filter(key => key.startsWith('admin/onu/')).length, 7);
 	assert.equal(menu['admin/network/pon'].action.path, 'admin/onu/config');

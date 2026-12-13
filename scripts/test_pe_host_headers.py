@@ -76,7 +76,7 @@ for client, encap, payload_bytes, smps, mode, firmware, aggregate, mesh in (
     if encap:expected+=b'\xaa\xaa\x03\0\0\0\x08\0'
     u.mem_write(headers+7*128,ethernet if encap else raw)
     request=[0]*32
-    request[0]=7;request[1]=1<<16
+    request[0]=7;request[1]=1<<20
     request[2]=(len(expected)+payload_bytes)|header_len<<16|1<<24
     request[3]=0x00230000 | mode | (1 << 20 if firmware else 0) | (1 << 22 if smps else 0)
     request[4]=(2<<24)|(1<<18 if encap else 1<<22)|(1<<23 if client else 0)|(1<<14 if mesh==2 else 0)
@@ -86,6 +86,7 @@ for client, encap, payload_bytes, smps, mode, firmware, aggregate, mesh in (
     put(mailbox+32,1)
     run()
     assert get(mailbox+36)==1
+    assert get(ring+4)==pages
     actual=bytes(u.mem_read(headers+7*128,len(expected)))
     assert actual==expected,('STA' if client else 'AP', 'Ethernet' if encap else 'raw QoS',actual.hex(),expected.hex())
     wp=bytes(u.mem_read(get(ring+4),128))
@@ -109,11 +110,12 @@ for client, encap, payload_bytes, smps, mode, firmware, aggregate, mesh in (
     # A fresh owner with the same peer/TID and length must not depend on
     # context changes or the size-decrease workaround to get non-AMPDU BK.
     u.mem_write(headers+8*128,ethernet if encap else raw)
-    request[0]=8;request[1]=1<<8|2<<16
+    request[0]=8;request[1]=1<<8|2<<20
     u.mem_write(base+0x4080,struct.pack('<32I',*request))
     put(mailbox+32,2)
     run()
     assert get(mailbox+36)==2
+    assert get(ring+12)==pages+128
     second=bytes(u.mem_read(get(ring+12),128))
     assert struct.unpack_from('<I',second,12)[0]&0x3000 == (0x1000 if aggregate else 0x2000), (encap,payload_bytes,aggregate,second[:16].hex())
     if aggregate and encap and payload_bytes==1500 and mode==0x180 and not smps and firmware:
@@ -123,7 +125,7 @@ for client, encap, payload_bytes, smps, mode, firmware, aggregate, mesh in (
         for slot,owner in ((2,9),(3,10)):
             if slot==3:request[4]=(request[4]&~0x7f000000)|3<<24
             u.mem_write(headers+owner*128,ethernet)
-            request[0]=owner;request[1]=slot<<8|(slot+1)<<16
+            request[0]=owner;request[1]=slot<<8|(slot+1)<<20
             u.mem_write(base+0x4000+slot*128,struct.pack('<32I',*request))
             put(mailbox+32,slot+1)
             run()

@@ -178,13 +178,19 @@ function formatPortSpeed(port, data) {
 	return rate + duplex;
 }
 
+function portCounters(label, rx, tx) {
+	var highlight = Number(rx) > 0 || Number(tx) > 0;
+	return E('div', { class: 'tyf-port-row' + (highlight ? ' tyf-port-warn' : '') }, [
+		E('span', {}, [label]),
+		E('span', {}, [status.value(rx) + ' / ' + status.value(tx)])
+	]);
+}
+
 function ports(data) {
 	var list = (data || {}).ports || [];
 	if (!list.length) return note('尚未取得物理端口统计数据。');
 	return E('div', { class: 'tyf-port-grid' }, list.map(function(port) {
 		var up = port.present && port.carrier === '1', stats = port.statistics || {};
-		var issues = (Number(stats.rx_dropped) || 0) + (Number(stats.tx_dropped) || 0) +
-			(Number(stats.rx_errors) || 0) + (Number(stats.tx_errors) || 0);
 		return E('div', { class: 'tyf-port', 'data-up': up ? 'true' : 'false' }, [
 			E('div', { class: 'tyf-port-top' }, [
 				E('div', { class: 'tyf-port-name' }, [
@@ -197,10 +203,8 @@ function ports(data) {
 			E('div', { class: 'tyf-port-traffic' }, [
 				E('div', { class: 'tyf-port-row' }, [E('span', {}, ['▼ 接收']), E('span', {}, [bytes(stats.rx_bytes)])]),
 				E('div', { class: 'tyf-port-row' }, [E('span', {}, ['▲ 发送']), E('span', {}, [bytes(stats.tx_bytes)])]),
-				E('div', { class: 'tyf-port-row' + (issues > 0 ? ' tyf-port-warn' : '') }, [
-					E('span', {}, ['丢包 RX / TX']),
-					E('span', {}, [status.value(stats.rx_dropped) + ' / ' + status.value(stats.tx_dropped)])
-				])
+				portCounters('丢包数', stats.rx_dropped, stats.tx_dropped),
+				portCounters('错误包数', stats.rx_errors, stats.tx_errors)
 			])
 		]);
 	}));

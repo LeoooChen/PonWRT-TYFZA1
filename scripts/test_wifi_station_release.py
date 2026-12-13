@@ -94,6 +94,14 @@ struct ieee80211_ampdu_params {struct ieee80211_sta *sta;unsigned int tid,action
 static unsigned int queued,callbacks,drop_commands,role_commands,cam_commands,security_commands;
 static unsigned int fail_class,fail_function,fail_count;
 static bool rpq_complete;
+static bool test_bit(unsigned int bit,unsigned long *ids){return !!(ids[bit/64]&(1UL<<(bit%64)));}
+struct rtl_ax_bfee_params {u32 rrsc;u8 nc,nr,cb;bool he;};
+static unsigned int bfee_clears[128];
+static void rtl_ax_bfee_set_peer(struct rtl_ax_ap *r,unsigned id,struct rtl_ax_bfee_params params){
+ assert(id<128 && test_bit(id,r->station_ids));
+ assert(!params.rrsc && !params.nc && !params.nr && !params.cb && !params.he);
+ bfee_clears[id]++;
+}
 static void rtl_ax_offload_ready(struct rtl_ax_ap *r){(void)r;}
 static int rtl_ax_tx_rx_retire(struct rtl_ax_tx *t,unsigned id){(void)t;(void)id;return 0;}
 static int rtl_ax_tx_ni_retire_peer(struct rtl_ax_tx *t,unsigned id){(void)t;(void)id;return 0;}
@@ -116,7 +124,6 @@ static struct rtl_ax_ap *rtl_ax_monitor_radio(struct ieee80211_hw *h){return h->
 static void ether_addr_copy(u8 *a,const u8 *b){memcpy(a,b,6);}
 static void __clear_bit(unsigned int bit,unsigned long *ids){ids[bit/64]&=~(1UL<<(bit%64));}
 static void set_bit(unsigned int bit,unsigned long *ids){ids[bit/64]|=1UL<<(bit%64);}
-static bool test_bit(unsigned int bit,unsigned long *ids){return !!(ids[bit/64]&(1UL<<(bit%64)));}
 #define for_each_set_bit(i,p,n) for(i=0;i<n;i++)if(test_bit(i,p))
 static void wiphy_delayed_work_queue(struct wiphy *w,struct wiphy_delayed_work *d,unsigned int delay){(void)w;(void)d;assert(delay==HZ);queued++;}
 static unsigned int rtl_ax_tx_dma_channel(unsigned int tid,unsigned int band){
@@ -187,6 +194,7 @@ int main(void){
  r.security_roles[7].valid=1;r.security_roles[7].cam[0]=42;set_bit(42,r.security_ids);
  tx.pending[7][16]=true;rpq_complete=false;
  assert(!rtl_ax_station_remove(&hw,&vif,sta));assert(!sta->drv_priv[0].macid && r.retired_stations[7].pending);
+ assert(bfee_clears[7]==1 && !bfee_clears[1]);
  assert(test_bit(7,r.station_ids) && !role_commands && !cam_commands);
  free(sta);sta=NULL;
  rpq_complete=true;fail_class=6;fail_function=0;fail_count=1;
@@ -199,6 +207,7 @@ int main(void){
  vif.type=NL80211_IFTYPE_STATION;vif.cfg.aid=42;r.sta_vif=&vif;r.ap_vif=NULL;r.sta_role=r.sta_associated=true;
  set_bit(1,r.station_ids);tx.pending[1][0]=true;rpq_complete=false;
  assert(!rtl_ax_station_remove(&hw,&vif,&client)&&r.retired_stations[1].pending&&r.sta_role);
+ assert(bfee_clears[7]==1 && bfee_clears[1]==1);
  rpq_complete=true;fail_class=6;fail_function=0;fail_count=1;
  rtl_ax_cleanup_work(&w,&r.cleanup_work.work);assert(r.sta_role&&test_bit(1,r.station_ids));
  rtl_ax_cleanup_work(&w,&r.cleanup_work.work);assert(!r.sta_role&&!r.sta_associated&&!test_bit(1,r.station_ids));

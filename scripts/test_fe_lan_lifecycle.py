@@ -148,6 +148,14 @@ int main(void){
  struct rtl_fe f={.dma=0x03800000,.wifi_ippb=0xa5000004,.ni_ready=true};unsigned int lan[5],old_regs[64],old_mask[8],old_cls[1040][7],old_map[256],old_demux,old_wifi_mask[8];
  unsigned int old_bridge_mask[6][8];
  for(unsigned int i=0;i<0x10000/4;i++)f.reg[i]=0x80000000U+i;
+ struct rtl_dq_io io=fe_io(&f);
+ struct rtl_fe_cam_protocol binding={};
+ unsigned int staged=f.reg[0x3214/4];
+ assert(rtl_fe_cam_protocol_get(&io,&binding,2,0x8864)==-EBUSY && !binding.created);
+ binding.created=1;
+ assert(rtl_fe_cam_protocol_put(&io,&binding)==-EBUSY && binding.created);
+ assert(f.reg[0x3214/4]==staged);
+ f.reg[0x3200/4]=0;
  f.reg[0x30a4/4]=0x0001b000U;
  f.reg[0x3240/4]=0;
  f.reg[0x3244/4]=0x5000;

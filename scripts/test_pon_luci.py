@@ -38,10 +38,10 @@ with tempfile.TemporaryDirectory(dir=root / "artifacts") as d:
         counter = d / 'sys/class/net/pon0/statistics' / name
         counter.parent.mkdir(parents=True, exist_ok=True)
         counter.write_text(value + '\n')
-    for name in ("rx_errors", "rx_dropped"):
+    for name, value in (("rx_errors", "0"), ("rx_dropped", "8"), ("tx_dropped", "2")):
         p = d / "sys/class/net/lan1/statistics" / name
         p.parent.mkdir(parents=True, exist_ok=True)
-        p.write_text("0\n")
+        p.write_text(value + "\n")
     for device_name, counters in {
         'pon1': {'rx_packets': 21, 'tx_packets': 9},
         'pon1.100': {'rx_packets': 1000, 'tx_packets': 1000},
@@ -81,7 +81,7 @@ with tempfile.TemporaryDirectory(dir=root / "artifacts") as d:
     assert observed["traffic"]["rx"] == "0"
     assert observed["bosa"]["error"] == "-6"
     assert observed["transceiver"]["rx_power_raw"] == "93" and observed["transceiver"]["tx_power_raw"] == "25350"
-    assert observed["lan_rx_errors"] == "7" and observed["lan_rx_dropped"] == "4"
+    assert observed["lan_rx_errors"] == "7" and observed["lan_rx_dropped"] == "12"
     assert observed['deepq']['configured'] == '1' and observed['wan_rx_packets'] == '21'
     assert observed['wan_tx_packets'] == '26'
     assert observed['fe']['enabled'] == '1' and observed['fe']['flows'] == '2'
@@ -112,6 +112,9 @@ with tempfile.TemporaryDirectory(dir=root / "artifacts") as d:
     assert observed['ports'][0]['carrier'] == '1'
     assert observed['ports'][0]['speed'] == '1000'
     assert observed['ports'][0]['statistics']['rx_errors'] == '0'
+    assert observed['ports'][0]['statistics']['rx_dropped'] == '8'
+    assert observed['ports'][0]['statistics']['tx_dropped'] == '2'
+    assert observed['ports'][3]['statistics']['rx_dropped'] == '4'
     assert observed['ports'][1]['present'] is False
     assert observed['ports'][1]['carrier'] is None
     assert observed['ports'][1]['statistics']['rx_bytes'] is None

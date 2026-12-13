@@ -99,6 +99,7 @@ static unsigned flow_offload_get_timeout(struct flow_offload *f){assert(f->ct);r
 static int nf_flow_timeout_delta(unsigned t){return (__s32)(t-now);}
 static bool nf_flow_has_expired(struct flow_offload *f){return nf_flow_timeout_delta(f->timeout)<=0;}
 static bool nf_ct_is_dying(struct nf_conn *ct){return ct->dying;}
+static bool nf_flow_neigh_changed(struct flow_offload *flow){(void)flow;return false;}
 static bool nf_flow_bridge_changed(struct flow_offload *f){(void)f;return bridge_changed;}
 static bool nf_flow_custom_gc(struct nf_flowtable *t,struct flow_offload *f){(void)t;(void)f;return false;}
 static void flow_offload_teardown(struct flow_offload *f){set_bit(NF_FLOW_TEARDOWN,&f->flags);}

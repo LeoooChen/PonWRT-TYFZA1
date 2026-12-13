@@ -38,6 +38,7 @@ code = r'''
 #include <string.h>
 typedef uint8_t u8;typedef uint32_t u32;typedef uint64_t u64;
 #define BIT(n) (1U<<(n))
+#define GENMASK(hi,lo) ((~0U << (lo)) & (~0U >> (31-(hi))))
 #define RTL_AX_TX_WP_ADDRESS_MAX 10
 #define READ_ONCE(x) (x)
 #define min(a,b) ((a)<(b)?(a):(b))
@@ -96,7 +97,7 @@ static bool ieee80211_has_tods(unsigned fc){return fc&0x100;}
 code += (driver / 'tx-ownership.h').read_text()
 
 helper_start = current.index('static bool rtl_ax_tx_raw_fw_rate(')
-helper_end = current.index('\nint rtl_ax_tx_submit(', helper_start)
+helper_end = current.index('\nbool rtl_ax_tx_short_wd_enabled(', helper_start)
 code += current[helper_start:helper_end]
 
 signature = r'''
@@ -105,6 +106,7 @@ static void NAME(struct tx*tx,struct info*info,struct hdr*header,struct skb*skb,
  unsigned rate,unsigned gi,unsigned bandwidth,unsigned tid,unsigned aggregate,unsigned density,
  bool encap,bool pe_sequence,unsigned original_header_bytes,const u8*original_header){
  bool template_ready=false;
+ bool inline_head=pe_sequence && !encap && original_header_bytes>header_bytes;
  unsigned int addresses=slot.mapping?slot.mapping->dma_count:1;
  static const u8 tid_indicators[]={0,0,1,1,0,1,0,1};
 '''
@@ -121,6 +123,7 @@ int main(void){
  for(unsigned client=0;client<2;client++)
  for(unsigned layout=0;layout<=13;layout++)
  for(unsigned encap=0;encap<2;encap++)for(unsigned seq=0;seq<2;seq++)
+ for(unsigned extra=0;extra<=(!encap && seq && layout);extra++)
  for(unsigned keytype=0;keytype<3;keytype++)for(unsigned tid=0;tid<8;tid++)for(unsigned auth=0;auth<2;auth++){
   struct tx a={.pe_active=true,.checksum_enabled=tid&1,.pe={mem[0]},.headers=headers[0],.pe_producer=255};
   struct tx b=a; b.pe.memory=mem[1];b.headers=headers[1];
@@ -131,6 +134,8 @@ int main(void){
   struct vif vif={.type=client?NL80211_IFTYPE_STATION:NL80211_IFTYPE_AP};
   struct info ia={.flags=tid&1,.control={.hw_key=keytype?&ka:NULL,.vif=&vif}},ib=ia;ib.control.hw_key=keytype?&kb:NULL;
   struct hdr hdr={.frame_control=client?0x108:0x208,.seq_ctrl=0xffff,.addr1={tid&1}};
+  if(encap){ia.flags|=IEEE80211_TX_CTL_HW_80211_ENCAP;ib.flags=ia.flags;}
+  else memcpy(payload,&hdr,sizeof(hdr));
   struct skb skb={payload,sizeof(payload),&ia};
   a.peer_authorized[127]=b.peer_authorized[127]=auth;
   unsigned macid=127,ring=tid%6;
@@ -141,9 +146,12 @@ int main(void){
   a.producer[ring]=b.producer[ring]=255;
   put_unaligned_le32(BIT(17),mem[0]+0xe200+macid*4);
   put_unaligned_le32(BIT(17),mem[1]+0xe200+macid*4);
-  old(&a,&ia,&hdr,&skb,slot,255,ring,0,3000,26,macid,0x1ab,3,3,tid,64,7,encap,seq,encap?14:seq?26:0,payload);
+  unsigned head_bytes=extra?128:encap?14:seq?26:0;
+  old(&a,&ia,&hdr,&skb,slot,255,ring,0,3000,26,macid,0x1ab,3,3,tid,64,7,encap,seq,head_bytes,payload);
   skb.info=&ib;
-  candidate(&b,&ib,&hdr,&skb,slot,255,ring,0,3000,26,macid,0x1ab,3,3,tid,64,7,encap,seq,encap?14:seq?26:0,payload);
+  candidate(&b,&ib,&hdr,&skb,slot,255,ring,0,3000,26,macid,0x1ab,3,3,tid,64,7,encap,seq,head_bytes,payload);
+  assert((get_unaligned_le32(mem[1]+0x4000+255*128+12)>>24)==(extra?head_bytes:0));
+  assert(!memcmp(headers[1]+255*128,payload,head_bytes));
   if(!encap && seq && auth && keytype==2 && tid==0) {
    assert(get_unaligned_le32(mem[1]+0xd000+macid*32+8)==26U<<16);
    assert(get_unaligned_le32(mem[1]+0xd000+macid*32+16)==((macid<<24)|BIT(18)|BIT(16)|(client<<23)));

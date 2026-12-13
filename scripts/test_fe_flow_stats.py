@@ -67,8 +67,21 @@ int main(void){
  flow.packets=UINT32_MAX-2;flow.bytes=6000;fe.packets=UINT32_MAX;fe.non_uc=3;fe.bytes=6415;
  assert(!fe_stats(&fe,&flow,&cls));
  assert(cls.stats.bytes==570 && cls.stats.packets==10);
+ jiffies=200;fe.bytes=0;fe.packets=0;fe.non_uc=0;
+ assert(fe_stats(&fe,&flow,&cls)==-EIO);
+ assert(!flow.bytes && !flow.packets && flow.lastused==180);
+ assert(cls.stats.bytes==570 && cls.stats.packets==10 && cls.stats.lastused==180);
+ fe.bytes=10;fe.packets=1;
+ assert(fe_stats(&fe,&flow,&cls)==-EIO && flow.lastused==180);
+ assert(cls.stats.bytes==570 && cls.stats.packets==10);
+ fe.bytes=93;fe.packets=2;jiffies=210;
+ assert(!fe_stats(&fe,&flow,&cls) && cls.stats.lastused==210);
+ assert(cls.stats.bytes==627 && cls.stats.packets==11);
+ flow.bytes=UINT64_MAX-40;fe.bytes=42;fe.packets=3;
+ assert(!fe_stats(&fe,&flow,&cls));
+ assert(cls.stats.bytes==684 && cls.stats.packets==12);
  flow.published=false;assert(fe_stats(&fe,&flow,&cls)==-ENOENT);
- puts("Native FE stats:wire355 bytes/five packets ->IP285 bytes;idle lastused unchanged;packet counter wrap passed");
+ puts("Native FE stats: header adjustment, idle timestamps, counter reset, inconsistent samples and 32/64-bit wrap passed");
 }
 '''
 with tempfile.TemporaryDirectory(dir=root/'artifacts',prefix='fe-stats-') as work:

@@ -39,6 +39,14 @@ common = r'''
 #include <stdio.h>
 typedef uint8_t u8;typedef uint16_t u16,__u16,__be16;typedef uint32_t u32;
 #define ETH_ALEN 6
+#define ARPHRD_ETHER 1
+#define MAX_ADDR_LEN 32
+#define NUD_VALID 0xde
+#define NUD_REACHABLE 2
+#define NUD_STALE 4
+#define __aligned(bytes) __attribute__((aligned(bytes)))
+#define READ_ONCE(value) (value)
+#define __set_bit(bit,flags) (*(flags)|=BIT(bit))
 #define NF_FLOW_TABLE_ENCAP_MAX 2
 #define FLOW_OFFLOAD_DIR_MAX 2
 #define NF_FLOW_OFFLOAD_ROUTE 1
@@ -62,16 +70,26 @@ static bool warn_once(bool value){assert(!value);return value;}
 #define EXPORT_SYMBOL_GPL(n)
 #define container_of(p,t,m) ((t *)((char *)(p)-offsetof(t,m)))
 struct net {unsigned id;};
-struct net_device {unsigned ifindex;struct net *net;u8 dev_addr[6];};
+struct net_device {unsigned ifindex;struct net *net;u8 dev_addr[6];unsigned type;};
 struct dst_entry {struct net_device *dev;};
-struct nf_conn {struct net *net;bool dying,offloaded;};
+struct neighbour {struct net_device *dev;u8 nud_state,dead,ha[6];};
+static struct neighbour next_hop;
+static struct net_device *dst_dev(struct dst_entry *dst){return dst->dev;}
+static struct neighbour *dst_neigh_lookup(struct dst_entry *dst,const void *addr){
+ next_hop.dev=dst->dev;return &next_hop;
+}
+static void neigh_ha_snapshot(u8 *addr,const struct neighbour *neigh,const struct net_device *dev){
+ assert(dev==neigh->dev);memcpy(addr,neigh->ha,ETH_ALEN);
+}
+static bool ether_addr_equal(const u8 *left,const u8 *right){return !memcmp(left,right,ETH_ALEN);}
+struct nf_conn {struct net *net;bool dying,offloaded;struct {struct {struct {u32 u3[4];}src;}tuple;}tuplehash[2];};
 struct flow_offload_tuple {
  unsigned dir,xmit_type,l3proto,mtu,iifidx,encap_num,in_vlan_ingress,ifidx,dst_cookie;
  struct {u16 id;__be16 proto;}encap[2];struct dst_entry *dst_cache;
  struct {u32 ifidx,hw_ifidx,bridge_ifidx,bridge_port;u16 bridge_vid;u8 h_source[6],h_dest[6];}out;
 };
 struct flow_offload_tuple_rhash {struct flow_offload_tuple tuple;};
-struct flow_offload {struct nf_conn *ct;unsigned type;unsigned long flags;struct flow_offload_tuple_rhash tuplehash[2];bool hw_rules[2];};
+struct flow_offload {struct nf_conn *ct;unsigned type;unsigned long flags;struct flow_offload_tuple_rhash tuplehash[2];bool hw_rules[2];struct neighbour *neigh[2];};
 struct nf_flowtable {struct flow_offload_tuple_rhash *rhashtable;bool hw;};
 struct nft_flowtable {struct nf_flowtable data;};
 struct nf_flow_route {struct {struct dst_entry *dst;struct {u32 ifindex;struct {u16 id;__be16 proto;}encap[2];unsigned num_encaps,ingress_vlans;}in;
@@ -149,6 +167,27 @@ int main(void){
   if(control==3)tuple->out.bridge_ifidx=0;
   assert(flow_offload_lookup(&ft,tuple) && ct.offloaded);
  }
+ moved=0;
+ bridge[0].type=ARPHRD_ETHER;
+ for(unsigned change=0;change<3;change++){
+  next_hop=(struct neighbour){.nud_state=NUD_REACHABLE,.ha={0,0,0,0,0,1}};
+  flow.flags=BIT(NF_FLOW_HW);ct.offloaded=true;
+  flow.hw_rules[0]=flow.hw_rules[1]=true;
+  assert(!flow_offload_fill_route(&flow,&route,0));
+  assert(flow.neigh[0]==&next_hop && flow_offload_lookup(&ft,tuple));
+  next_hop.nud_state=NUD_STALE;
+  assert(flow_offload_lookup(&ft,tuple));
+  if(change==0)next_hop.ha[5]=2;
+  if(change==1)next_hop.nud_state=0;
+  if(change==2)next_hop.dead=1;
+  if(change==0){
+   ft.rhashtable=&flow.tuplehash[1];
+   assert(!flow_offload_lookup(&ft,&flow.tuplehash[1].tuple));
+   ft.rhashtable=&flow.tuplehash[0];
+  }
+  nf_flow_offload_gc_step(&ft,&flow,NULL);
+  assert(!ct.offloaded && !flow.hw_rules[0] && !flow.hw_rules[1]);
+ }
  }
  puts("Bridge move: IPv4/IPv6 path/VLAN capture -> software miss -> paired hardware removal -> connection released; unrelated flows retained.");
 }
@@ -169,6 +208,7 @@ with tempfile.TemporaryDirectory(prefix='flowtable-roam-') as directory:
     code = common + re.search(r'struct nft_forward_info \{.*?\n\};', path, re.S)[0] + '\n'
     code += function(path, 'nft_dev_path_info') + function(path, 'nft_dev_forward_path')
     code += function(core, 'flow_offload_fill_route')
+    code += function(core, 'nf_flow_neigh_changed')
     if 'static bool nf_flow_bridge_changed(' in core:
         code += function(core, 'nf_flow_bridge_changed')
     code += function(core, 'flow_offload_lookup') + function(core, 'nf_flow_offload_gc_step') + cases

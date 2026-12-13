@@ -76,7 +76,7 @@ struct rtl_ax_ap {
 };
 struct ieee80211_hw {struct rtl_ax_ap *radio;void *wiphy;};
 static unsigned cancellations,stop_requests;
-static unsigned bcn_enable,rx_mode,templates,fail_template,fail_command,commands;
+static unsigned bcn_enable,rx_mode,templates,fail_template,fail_command,commands,filter_clears;
 static unsigned command_class[32],command_function[32],command_word[32];
 static void rtl_ax_store32(u8 *p,u32 value){memcpy(p,&value,4);}
 static u32 rtl_ax_ap_read32(const u8 *p){u32 v;memcpy(&v,p,4);return v;}
@@ -103,7 +103,11 @@ static struct ieee80211_vif *ieee80211_vif_to_wdev(struct ieee80211_vif *vif){re
 static void cfg80211_stop_iface(void *wiphy,void *wdev,int gfp){(void)wiphy;(void)wdev;(void)gfp;stop_requests++;}
 static struct rtl_ax_ap *rtl_ax_monitor_radio(struct ieee80211_hw *hw){return hw->radio;}
 static void rtl_ax_tx_ap_address(struct tx *tx,u8 *addr){(void)tx;(void)addr;}
-static void rtl_ax_update32(struct io *io,unsigned reg,unsigned mask,unsigned value){(void)io;assert(reg==0xc400&&mask==BIT(12));bcn_enable=value;}
+static void rtl_ax_update32(struct io *io,unsigned reg,unsigned mask,unsigned value){
+ assert(io);
+ if(reg==0x143ac){assert(mask==0x003ff800&&!value);filter_clears++;return;}
+ assert(reg==0xc400&&mask==BIT(12));bcn_enable=value;
+}
 static void rtl_ax_security_dctl(u8 *p,unsigned id,void *role){(void)id;(void)role;memset(p,0,68);}
 static int rtl_ax_ap_template(struct ieee80211_hw *hw,struct ieee80211_vif *vif,struct ieee80211_bss_conf *conf){
  (void)hw;(void)vif;(void)conf;templates++;return fail_template ? -ENOMEM : 0;
@@ -210,9 +214,9 @@ int main(void){
   assert(!rtl_ax_net_fill_forward_path(&hw,&ap,NULL,&ctx,&path)&&!ctx.dev&&path.dev==&dev);
   assert(!rtl_ax_net_setup_tc(&hw,&sta,&dev,TC_SETUP_BLOCK,NULL));
   ctx.dev=&dev;assert(!rtl_ax_net_fill_forward_path(&hw,&sta,NULL,&ctx,&path)&&!ctx.dev);
-  reset_commands();templates=0;
+  reset_commands();templates=filter_clears=0;
   rtl_ax_ap_changed(&hw,&mesh,&conf,BSS_CHANGED_BEACON|BSS_CHANGED_BEACON_ENABLED);
-  assert(r.mesh_sync_work.queued);
+  assert(r.mesh_sync_work.queued&&filter_clears==1);
   assert(r.ap_started&&r.mesh_started&&r.beacon_enabled&&templates==1&&bcn_enable==BIT(12)&&rx_mode==4);
   assert(r.role_type==6);check_join(0x5b040100|bw);
   /* Scan/ROC toggles only beacon enable. The channel remains assigned. */
@@ -223,7 +227,7 @@ int main(void){
   assert(r.ap_started&&!r.beacon_enabled&&!r.dfs.in_cac&&!tx.blocked&&!cancellations);
   conf.enable_beacon=true;rtl_ax_ap_changed(&hw,&mesh,&conf,BSS_CHANGED_BEACON_ENABLED);
   assert(r.mesh_sync_work.queued);
-  assert(r.ap_started&&r.beacon_enabled&&!commands&&templates==saved_templates);
+  assert(r.ap_started&&r.beacon_enabled&&!commands&&templates==saved_templates&&filter_clears==1);
   r.dfs.enabled=false;r.radar_required=false;
   /* A retained monitor channel can suppress vif IDLE during mesh leave. */
   conf.enable_beacon=false;rtl_ax_ap_changed(&hw,&mesh,&conf,BSS_CHANGED_BEACON_ENABLED);
@@ -240,11 +244,11 @@ int main(void){
   conf.enable_beacon=false;rtl_ax_ap_changed(&hw,&mesh,&conf,BSS_CHANGED_BEACON_ENABLED);
   mesh.cfg.idle=true;rtl_ax_ap_changed(&hw,&mesh,&conf,BSS_CHANGED_IDLE);
   mesh.cfg.idle=false;rtl_ax_monitor_remove_interface(&hw,&mesh);assert(!r.ap_vif);assert(!rtl_ax_monitor_add_interface(&hw,&ap));
-  reset_commands();assert(!rtl_ax_ap_start(&hw,&ap,&conf));check_join(0x4b040100|bw);assert(r.role_type==2);
+  reset_commands();filter_clears=0;assert(!rtl_ax_ap_start(&hw,&ap,&conf));check_join(0x4b040100|bw);assert(r.role_type==2&&filter_clears==1);
   rtl_ax_ap_stop(&hw,&ap,&conf);rtl_ax_monitor_remove_interface(&hw,&ap);assert(!rtl_ax_monitor_add_interface(&hw,&mesh));
   conf.enable_beacon=true;reset_commands();fail_command=1;
   rtl_ax_ap_changed(&hw,&mesh,&conf,BSS_CHANGED_BEACON_ENABLED);
-  assert(r.ap_result==-EIO&&!r.ap_started&&!bcn_enable&&stop_requests==1);
+  assert(r.ap_result==-EIO&&!r.ap_started&&!bcn_enable&&stop_requests==1&&filter_clears==1);
   reset_commands();rtl_ax_ap_changed(&hw,&mesh,&conf,BSS_CHANGED_BEACON_ENABLED);assert(r.ap_started);check_join(0x5b040100|bw);
   struct sk_buff skb={.status={.flag=RX_FLAG_NO_SIGNAL_VAL}};
   r.hw=&hw;r.scan_pending=&skb;rtl_ax_scan_complete_frame(&r,NULL);

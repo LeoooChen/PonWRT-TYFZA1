@@ -1,0 +1,162 @@
+Keep neighbour resolution active on routed flows and invalidate cached
+Ethernet destinations when the next hop changes. Check both directions
+before publishing a direct rule, on software hits and during hardware GC.
+
+--- a/net/netfilter/nf_flow_table_ip.c
++++ b/net/netfilter/nf_flow_table_ip.c
+@@ -338,6 +338,8 @@
+ 	const void		*dest;
+ 	const void		*source;
+ 	struct net_device	*outdev;
++	struct neighbour	*neigh;
++	bool			is_v6gw;
+ };
+ 
+ static unsigned int nf_flow_queue_xmit(struct net *net, struct sk_buff *skb,
+@@ -353,6 +355,10 @@
+ 	}
+ 
+ 	skb->dev = dev;
++	if (xmit->neigh) {
++		neigh_output(xmit->neigh, skb, xmit->is_v6gw);
++		return NF_STOLEN;
++	}
+ 	dev_hard_header(skb, dev, ntohs(skb->protocol),
+ 			xmit->dest, xmit->source, skb->len);
+ 	dev_queue_xmit(skb);
+@@ -474,12 +480,12 @@
+ 			flow_offload_teardown(flow);
+ 			return NF_DROP;
+ 		}
+-		neigh = ip_neigh_gw4(rt->dst.dev, rt_nexthop(rt, flow->tuplehash[!dir].tuple.src_v4.s_addr));
++		neigh = ip_neigh_for_gw(rt, skb, &xmit.is_v6gw);
+ 		if (IS_ERR(neigh)) {
+ 			flow_offload_teardown(flow);
+ 			return NF_DROP;
+ 		}
+-		xmit.dest = neigh->ha;
++		xmit.neigh = neigh;
+ 		skb_dst_drop(skb);
+ 		skb_dst_set_noref(skb, &rt->dst);
+ 		break;
+@@ -790,7 +796,7 @@
+ 			flow_offload_teardown(flow);
+ 			return NF_DROP;
+ 		}
+-		xmit.dest = neigh->ha;
++		xmit.neigh = neigh;
+ 		skb_dst_drop(skb);
+ 		skb_dst_set_noref(skb, &rt->dst);
+ 		break;
+--- a/include/net/netfilter/nf_flow_table.h
++++ b/include/net/netfilter/nf_flow_table.h
+@@ -189,8 +189,11 @@
+ 	u16					type;
+ 	u32					timeout;
+ 	struct rcu_head				rcu_head;
++	struct neighbour			*neigh[FLOW_OFFLOAD_DIR_MAX];
+ };
+ 
++bool nf_flow_neigh_changed(const struct flow_offload *flow);
++
+ #define NF_FLOW_TIMEOUT (30 * HZ)
+ #define nf_flowtable_time_stamp	(u32)jiffies
+ 
+--- a/net/netfilter/nf_flow_table_core.c
++++ b/net/netfilter/nf_flow_table_core.c
+@@ -6,6 +6,8 @@
+ #include <linux/rhashtable.h>
+ #include <linux/netdevice.h>
+ #include <linux/if_bridge.h>
++#include <linux/if_arp.h>
++#include <net/neighbour.h>
+ #include <net/ip.h>
+ #include <net/ip6_route.h>
+ #include <net/netfilter/nf_flow_table.h>
+@@ -131,6 +133,12 @@
+ 		flow_tuple->out.bridge_ifidx = route->tuple[dir].out.bridge_ifindex;
+ 		flow_tuple->out.bridge_port = route->tuple[dir].out.bridge_port;
+ 		flow_tuple->out.bridge_vid = route->tuple[dir].out.bridge_vid;
++		if (dst_dev(dst)->type == ARPHRD_ETHER) {
++			flow->neigh[dir] = dst_neigh_lookup(dst, &flow->ct->tuplehash[!dir].tuple.src.u3);
++			if (!flow->neigh[dir])
++				__set_bit(NF_FLOW_TEARDOWN, &flow->flags);
++		}
++
+ 		dst_release(dst);
+ 		break;
+ 	case FLOW_OFFLOAD_XMIT_XFRM:
+@@ -256,7 +264,11 @@
+ static void flow_offload_free_rcu(struct rcu_head *rcu_head)
+ {
+ 	struct flow_offload *flow = container_of(rcu_head, struct flow_offload, rcu_head);
++	unsigned int dir;
+ 
++	for (dir = 0; dir < FLOW_OFFLOAD_DIR_MAX; dir++)
++		if (flow->neigh[dir])
++			neigh_release(flow->neigh[dir]);
+ 	nf_ct_put(flow->ct);
+ 	kfree(flow);
+ }
+@@ -327,10 +339,32 @@
+ 	return timeout;
+ }
+ 
++bool nf_flow_neigh_changed(const struct flow_offload *flow)
++{
++	unsigned int dir;
++
++	for (dir = 0; dir < FLOW_OFFLOAD_DIR_MAX; dir++) {
++		const struct neighbour *neigh = flow->neigh[dir];
++		u8 address[MAX_ADDR_LEN] __aligned(2);
++
++		if (!neigh)
++			continue;
++		if (READ_ONCE(neigh->dead) || !(READ_ONCE(neigh->nud_state) & NUD_VALID))
++			return true;
++		neigh_ha_snapshot(address, neigh, neigh->dev);
++		if (!ether_addr_equal(address, flow->tuplehash[dir].tuple.out.h_dest))
++			return true;
++	}
++	return false;
++}
++
+ int flow_offload_add(struct nf_flowtable *flow_table, struct flow_offload *flow)
+ {
+ 	int err;
+ 
++	if (test_bit(NF_FLOW_TEARDOWN, &flow->flags) || nf_flow_neigh_changed(flow))
++		return -EAGAIN;
++
+ 	flow->timeout = nf_flowtable_time_stamp + flow_offload_get_timeout(flow);
+ 
+ 	err = rhashtable_insert_fast(&flow_table->rhashtable,
+@@ -445,7 +479,7 @@
+ 
+ 	if (unlikely(nf_ct_is_dying(flow->ct)))
+ 		return NULL;
+-	if (nf_flow_bridge_changed(flow)) {
++	if (nf_flow_neigh_changed(flow) || nf_flow_bridge_changed(flow)) {
+ 		flow_offload_teardown(flow);
+ 		return NULL;
+ 	}
+@@ -609,6 +643,7 @@
+ 
+ 	if (nf_flow_has_expired(flow) ||
+ 	    nf_ct_is_dying(flow->ct) ||
++	    nf_flow_neigh_changed(flow) ||
+ 	    nf_flow_bridge_changed(flow) ||
+ 	    nf_flow_custom_gc(flow_table, flow)) {
+ 		flow_offload_teardown(flow);
+--- a/net/netfilter/nf_flow_table_offload.c
++++ b/net/netfilter/nf_flow_table_offload.c
+@@ -996,6 +996,9 @@
+ 	struct nf_flow_rule *flow_rule[FLOW_OFFLOAD_DIR_MAX];
+ 	int err;
+ 
++	if (test_bit(NF_FLOW_TEARDOWN, &offload->flow->flags) ||
++	    nf_flow_neigh_changed(offload->flow))
++		return;
+ 	err = nf_flow_offload_alloc(offload, flow_rule);
+ 	if (err < 0)
+ 		return;
