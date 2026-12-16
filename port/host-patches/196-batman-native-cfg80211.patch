@@ -1,0 +1,39 @@
+--- a/net/batman-adv/Makefile
++++ b/net/batman-adv/Makefile
+@@ -17,6 +17,4 @@
+ 
+ PKG_BUILD_PARALLEL:=1
+ 
+-STAMP_CONFIGURED_DEPENDS:=$(STAGING_DIR)/usr/include/mac80211-backport/backport/autoconf.h
+-
+ PKG_CONFIG_DEPENDS += \
+@@ -35,5 +33,5 @@
+   TITLE:=B.A.T.M.A.N. Adv
+   URL:=https://www.open-mesh.org/
+-  DEPENDS:=+BATMAN_ADV_BLA:kmod-lib-crc16 +LINUX_6_12:kmod-lib-crc32c +kmod-cfg80211 +batctl
++  DEPENDS:=+BATMAN_ADV_BLA:kmod-lib-crc16 +LINUX_6_12:kmod-lib-crc32c +kmod-rtl-ax-ap +batctl
+   FILES:=$(PKG_BUILD_DIR)/net/batman-adv/batman-adv.$(LINUX_KMOD_SUFFIX)
+   AUTOLOAD:=$(call AutoProbe,batman-adv)
+@@ -65,10 +63,5 @@
+ 	$(KERNEL_NOSTDINC_FLAGS) \
+ 	-I$(PKG_BUILD_DIR)/include/ \
+-	-I$(STAGING_DIR)/usr/include/mac80211-backport/uapi \
+-	-I$(STAGING_DIR)/usr/include/mac80211-backport \
+-	-I$(STAGING_DIR)/usr/include/mac80211/uapi \
+-	-I$(STAGING_DIR)/usr/include/mac80211 \
+-	-include backport/autoconf.h \
+-	-include backport/backport.h \
++	-include linux/kconfig.h \
+ 	-include $(PKG_BUILD_DIR)/compat-hacks.h \
+ 	-DBATADV_SOURCE_VERSION=\\\"$(PKG_VERSION)-openwrt-$(PKG_RELEASE)\\\"
+--- a/net/batman-adv/src/compat-hacks.h
++++ b/net/batman-adv/src/compat-hacks.h
+@@ -6,4 +6,8 @@
+ #include <linux/types.h>
+ 
++#define LINUX_VERSION_IS_LESS(major, minor, patch) (LINUX_VERSION_CODE < KERNEL_VERSION(major, minor, patch))
++#define LINUX_VERSION_IS_GEQ(major, minor, patch) (LINUX_VERSION_CODE >= KERNEL_VERSION(major, minor, patch))
++#define CPTCFG_CFG80211_MODULE CONFIG_CFG80211_MODULE
++
+ #if LINUX_VERSION_IS_LESS(6, 15, 0)
+ #include <linux/crc32c.h>

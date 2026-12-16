@@ -16,14 +16,6 @@ define Build/tyfza1-dtb
 	$(CP) $(KDIR)/image-$(1).dtb $@
 endef
 
-define Build/tyfza1-rootfs-size
-	@size="$$(stat -c%s $(IMAGE_ROOTFS))"; \
-	[ "$$size" -le 33648640 ] || { \
-		echo "TYFZA1 rootfs is $$size bytes; OEM rootfs volume holds 33648640 bytes" >&2; \
-		exit 1; \
-	}
-endef
-
 define Device/tianyi_tyfza1
   DEVICE_VENDOR := Tianyi
   DEVICE_MODEL := TYFZA1
@@ -44,8 +36,8 @@ define Device/tianyi_tyfza1
   KERNEL_INSTALL := 1
   FILESYSTEMS := squashfs
   IMAGES := rootfs.squashfs sysupgrade.bin
-  IMAGE/rootfs.squashfs := append-rootfs | tyfza1-rootfs-size
-  IMAGE/sysupgrade.bin := tyfza1-rootfs-size | sysupgrade-tar | append-metadata
+  IMAGE/rootfs.squashfs := append-rootfs
+  IMAGE/sysupgrade.bin := sysupgrade-tar | append-metadata
   ARTIFACTS := board.dtb nand-readonly.dtb stock-ubi-readonly.dtb mdio-probe.dtb xram-lan.dtb dma-tx.dtb ni.dtb pon-status.dtb pcie.dtb pcie-2p5g.dtb ubi.dtb ubi-2p5g.dtb
   ARTIFACT/board.dtb := tyfza1-dtb rtl9617c-tyfza1
   ARTIFACT/nand-readonly.dtb := tyfza1-dtb rtl9617c-tyfza1-nand-readonly

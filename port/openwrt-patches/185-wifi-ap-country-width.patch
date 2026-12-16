@@ -1,0 +1,30 @@
+--- a/package/network/config/wifi-scripts/files-ucode/usr/share/ucode/wifi/hostapd.uc
++++ b/package/network/config/wifi-scripts/files-ucode/usr/share/ucode/wifi/hostapd.uc
+@@ -71,8 +71,9 @@
+ function device_country_code(config) {
+-	let status = global.ubus.call('network.wireless', 'status');
+-	for (let name, radio in status) {
+-		if (!radio.config.country)
+-			continue;
+-		config.country_code = radio.config.country;
++	if (!config.country_code) {
++		let status = global.ubus.call('network.wireless', 'status');
++		for (let name, radio in status) {
++			if (radio.config.country)
++				config.country_code = radio.config.country;
++		}
+ 	}
+ 
+@@ -144,3 +145,12 @@
+ function device_htmode_append(config) {
++	if (config.band == '5g' && config.country_code == 'CN' && config.htmode) {
++		let requested = config.htmode;
++		if (config.channel in [ 149, 153, 157, 161 ])
++			config.htmode = replace(requested, /160$/, '80');
++		else if (config.channel == 165)
++			config.htmode = replace(requested, /(40[+-]?|80|160)$/, '20');
++		if (config.htmode != requested)
++			warn(`5 GHz channel ${config.channel} (CN): using ${config.htmode} instead of ${requested}\n`);
++	}
+ 	config.channel_offset = config.band == '6g' ? 1 : 0;
+ 

@@ -68,13 +68,21 @@ with tempfile.TemporaryDirectory(prefix='tyfza1-apk-config-') as directory:
             assert 'CONFIG_PACKAGE_keep=y' in lines
 
     custom = work / 'custom.config'
-    custom.write_text('CONFIG_PACKAGE_custom=y\nCONFIG_VERSION_REPO="https://stale.example"\n')
+    custom.write_text('CONFIG_PACKAGE_custom=y\nCONFIG_PACKAGE_kmod-fs-nfs=y\nCONFIG_VERSION_REPO="https://stale.example"\n')
     subprocess.run(['sh', str(sync), str(tree)], env={**env, 'TYFZA1_CONFIG': str(custom),
                     'TYFZA1_APK_REPOSITORY': 'https://packages.example/build-003'},
                    check=True, capture_output=True)
     assert 'CONFIG_PACKAGE_custom=y' in config.read_text()
+    assert 'CONFIG_PACKAGE_kmod-fs-nfs=y' in config.read_text()
+    assert 'CONFIG_PACKAGE_kmod-fs-nfs=m' not in config.read_text()
+    assert 'CONFIG_PACKAGE_kmod-usb-serial-option=m' in config.read_text()
     assert 'CONFIG_VERSION_REPO="https://downloads.openwrt.org/snapshots"' in config.read_text()
     assert 'https://stale.example' in custom.read_text()
+
+    config.unlink()
+    missing = subprocess.run(['sh', str(root / 'scripts/embed_kmods.sh'), str(tree),
+                              str(work / 'root'), 'index', 'key'], capture_output=True)
+    assert missing.returncode != 0 and b'.config' in missing.stderr
 
     # Execute the production make macro; release/custom URLs cannot add a feed.
     feeds = work / 'distfeeds.list'
@@ -104,4 +112,4 @@ with tempfile.TemporaryDirectory(prefix='tyfza1-apk-config-') as directory:
         subprocess.run(['sh', str(migration)], check=True)
         assert (apk / 'arch').read_text().splitlines() == ['aarch64_cortex-a55', 'aarch64_cortex-a53']
 
-print('APK: official-only feeds, common plugin dependencies, repeat sync and first-boot A53 compatibility passed')
+print('APK: official online feeds, optional package selection, missing config, repeat sync and first-boot A53 compatibility passed')

@@ -111,4 +111,33 @@ commit wireless
     (config / 'wireless').unlink()
     subprocess.run(shell + [str(migration)], env=env, check=True)
     assert not (config / 'wireless').exists()
+
+    source = 'package/network/config/wifi-scripts/files-ucode/usr/share/ucode/wifi/hostapd.uc'
+    hostapd = work / source
+    hostapd.parent.mkdir(parents=True)
+    hostapd.write_bytes(subprocess.check_output(['git', '-C', str(tree), 'show', 'HEAD:' + source]))
+    subprocess.run(['git', 'apply', str(root / 'port/openwrt-patches/185-wifi-ap-country-width.patch')],
+                   cwd=work, check=True)
+    code = hostapd.read_text()
+    country = code[code.index('function device_country_code'):code.index('function device_cell_density_append')]
+    width = code[code.index('function device_htmode_append'):code.index('function device_capabilities')]
+    probe = r'''
+let phy_capabilities = {ht_capa: 0, vht_capa: 0, he_phy_cap: [], he_mac_cap: []};
+let phy_features = {};
+function append_vars() {}
+function set_default(config, key, value) { config[key] ??= value; }
+global.ubus = { call: () => ({ radio0: {config:{country:'CN'}}, radio1: {config:{country:'US'}} }) };
+''' + country + width + r'''
+for (let row in [[36, 'HE160', 'HE160', 50], [52, 'HE80', 'HE80', 58],
+                 [149, 'HE160', 'HE80', 155], [161, 'VHT160', 'VHT80', 155],
+                 [165, 'HE80', 'HE20', 0], [165, 'VHT40', 'VHT20', 0]]) {
+    let config = {country_code:'CN', band:'5g', hw_mode:'a', channel:row[0], htmode:row[1]};
+    device_country_code(config);
+    device_htmode_append(config);
+    if (config.country_code != 'CN' || config.htmode != row[2] || config.vht_oper_centr_freq_seg0_idx != row[3])
+        die(sprintf('incorrect AP settings: %J', config));
+}
+print('AP country and HT/VHT/HE widths passed\n');
+'''
+    subprocess.run([str(tree / 'staging_dir/hostpkg/bin/ucode'), '-e', probe], check=True)
 print('Wireless country: native board/UCI generation defaults to CN; migration preserves explicit countries and AP settings')

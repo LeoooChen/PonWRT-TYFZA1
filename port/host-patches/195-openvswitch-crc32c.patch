@@ -1,0 +1,9 @@
+--- a/net/openvswitch/Makefile
++++ b/net/openvswitch/Makefile
+@@ -81,5 +81,5 @@
+ ovs_kmod_openvswitch_kconfig:=CONFIG_OPENVSWITCH
+ ovs_kmod_openvswitch_depends:=\
+-	  +kmod-lib-crc32c \
++	  +LINUX_6_12:kmod-lib-crc32c \
+ 	  +kmod-mpls \
+ 	  +kmod-nf-nat \

@@ -38,6 +38,32 @@ const physical = 'platform/soc/f4326000.pcie/pci0001:00/0001:00:00.0/0001:01:00.
 const uci = {get: (config, name, key) => ({builtin: physical, normalized: physical.slice(9), usb: 'platform/soc/usb/1-1'})[name]};
 const L = {hasSystemFeature: (feature, path) => JSON.parse(process.argv[1])[feature]?.[path]};
 '''
+    start = wireless.index('channelWidthAllowed: function(')
+    test += 'const frequency = { ' + wireless[start:wireless.index('\n});', start)] + ' };\n'
+    test += r'''
+frequency.frequencies = [
+    ...Array.from({length: 13}, (_, index) => ({band: 2, channel: index + 1, flags: []})),
+    ...[36, 40, 44, 48, 52, 56, 60, 64, 149, 153, 157, 161, 165].map(channel =>
+        ({band: 5, channel, flags: channel >= 149 ? ['no_160mhz'] : []}))
+];
+for (const channel of [36, 40, 44, 48, 52, 56, 60, 64])
+    assert(frequency.channelWidthAllowed('HE160', '5g', String(channel)));
+for (const channel of [149, 153, 157, 161]) {
+    assert(frequency.channelWidthAllowed('VHT80', '5g', String(channel)));
+    assert(!frequency.channelWidthAllowed('HE160', '5g', String(channel)));
+}
+assert(frequency.channelWidthAllowed('HE20', '5g', '165'));
+assert(!frequency.channelWidthAllowed('HE80', '5g', '165'));
+assert(!frequency.channelWidthAllowed('HE40', '5g', '165'));
+assert(frequency.channelWidthAllowed('HE160', '5g', 'auto'));
+assert(frequency.channelWidthAllowed('HT40', '2g', '13'));
+assert(!frequency.channelWidthAllowed('HE80', '5g', '100'));
+frequency.frequencies.find(freq => freq.channel === 44).flags.push('no_80mhz');
+assert(!frequency.channelWidthAllowed('HE80', '5g', '36'));
+frequency.frequencies.find(freq => freq.channel === 153).flags.push('no_he');
+assert(!frequency.channelWidthAllowed('HE80', '5g', '149'));
+assert(frequency.channelWidthAllowed('VHT80', '5g', '149'));
+'''
     test += guard + r'''
 assert(isSingleRoleRadio('builtin'));
 assert(isSingleRoleRadio('normalized'));

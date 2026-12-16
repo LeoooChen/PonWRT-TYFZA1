@@ -56,6 +56,10 @@ if cmd in ('ubirsvol', 'ubirmvol', 'ubimkvol'):
                 assert ebs * 126976 >= v['used']
             s['free'] += v['ebs'] - ebs
             v['ebs'] = ebs
+        needed = max(0, 40 - s['bad'] - s['reserved'])
+        replenish = min(needed, s['free'])
+        s['free'] -= replenish
+        s['reserved'] += replenish
 elif cmd == 'ubiupdatevol':
     ident = pathlib.Path(a[0]).name.split('_')[1]
     v = s['vols'][ident]
@@ -75,6 +79,8 @@ for ident, v in s['vols'].items():
     for f, value in [('name', v['name']), ('reserved_ebs', v['ebs']), ('usable_eb_size', 126976)]:
         (p / f).write_text(str(value))
 (sysdir / 'ubi0' / 'avail_eraseblocks').write_text(str(s['free']))
+(sysdir / 'ubi0' / 'reserved_for_bad').write_text(str(s['reserved']))
+(sysdir / 'ubi0' / 'bad_peb_count').write_text(str(s['bad']))
 statefile.write_text(json.dumps(s))
 '''
 
@@ -87,7 +93,7 @@ class StorageTests(unittest.TestCase):
         (self.root / 'bin').mkdir()
         (self.root / 'sys/ubi0').mkdir(parents=True)
         # OEM serial log: 1966 good PEBs, 40 bad-block reserves, 143 available.
-        self.state = dict(free=143, events=[], vols={
+        self.state = dict(free=143, bad=0, reserved=40, events=[], vols={
             str(i): dict(name=name, ebs=ebs, used=ebs * LEB)
             for i, (name, ebs) in enumerate(OEM)
         })
@@ -154,19 +160,35 @@ class StorageTests(unittest.TestCase):
             nand_upgrade_prepare_ubi {size} squashfs 4000000
         ''', success)
 
-    def test_first_install_reclaims_root_tail_preserving_oem(self):
+    def first_install(self, size, success=True):
         self.save()
-        (self.root / 'rootfs.squashfs').write_bytes(b'R' * 8067048)
+        with (self.root / 'rootfs.squashfs').open('wb') as image:
+            image.truncate(size)
         (self.root / 'kernel.itb').write_bytes(b'K' * 4000000)
         for tool in ['fw_printenv', 'fw_setenv']:
             (self.root / tool).symlink_to(self.root / 'bin' / tool)
         (self.root / 'fw_env.config').touch()
         (self.root / 'install.sh').write_text(self.rewrite((PROJECT / 'scripts/install_ubi_telnet.sh').read_text()))
-        self.run_shell('sh ./install.sh')
+        self.run_shell('sh ./install.sh', success)
+
+    def test_first_install_reclaims_root_tail_preserving_oem(self):
+        self.first_install(8067048)
         self.assertEqual(self.state['vols']['7']['ebs'], 64)
         self.assertEqual(self.state['vols']['11']['ebs'], 344)
         self.assertEqual(self.state['free'], 0)
         self.check_oem(7)
+
+    def test_first_install_can_grow_spare_root_into_free_blocks(self):
+        self.first_install(265 * LEB + 1)
+        self.assertEqual(self.state['vols']['7']['ebs'], 266)
+        self.assertEqual(self.state['vols']['11']['ebs'], 142)
+        self.check_oem(7)
+
+    def test_first_install_cannot_borrow_existing_data(self):
+        self.state['vols']['11'] = dict(name='rootfs_data', ebs=143, used=12000000)
+        self.state['free'] = 0
+        self.first_install(265 * LEB + 1, success=False)
+        self.assertEqual([event[0] for event in self.state['events']], ['fw_printenv'])
 
     def test_sysupgrade_allocates_remaining_space(self):
         self.state['vols']['11'] = dict(name='rootfs_data', ebs=133, used=1000000)
@@ -231,9 +253,47 @@ class StorageTests(unittest.TestCase):
         self.assertNotIn('11', self.state['vols'])
         self.assertEqual(self.state['vols']['7']['ebs'], 265)
 
-    def test_oversize_and_no_space_fail_before_mutation(self):
-        self.prepare_upgrade(size=33648641, success=False)
+    def test_migrated_upgrade_uses_data_blocks_but_keeps_factory_copies(self):
+        for slot in (0, 1):
+            with self.subTest(slot=slot):
+                rootid = 4 + slot * 3
+                copies = {
+                    '12': dict(name='tyfza1_factory', ebs=40, used=5000000),
+                    '13': dict(name='tyfza1_factory_backup', ebs=40, used=5000000),
+                }
+                self.state['vols'] = {
+                    str(rootid - 1): dict(name=f'ubi_k{slot}', ebs=50, used=4000000),
+                    str(rootid): dict(name=f'ubi_r{slot}', ebs=100, used=12000000),
+                    '11': dict(name='rootfs_data', ebs=1600, used=30000000),
+                    **copies,
+                }
+                self.state['free'] = 0
+                self.prepare_upgrade(size=75 * 1024 * 1024, slot=slot)
+                self.assertEqual(self.state['vols'][str(rootid)]['ebs'], 620)
+                self.assertEqual(self.state['vols']['11']['ebs'], 1080)
+                for ident, copy in copies.items():
+                    self.assertEqual(self.state['vols'][ident], copy)
+
+    def test_exact_fit_leaves_16_mib_rounded_up_to_whole_blocks(self):
+        self.prepare_upgrade(size=275 * LEB)
+        self.assertEqual(self.state['vols']['11']['ebs'], 133)
+        self.check_oem(7)
+
+    def test_released_blocks_top_up_bad_block_reserve_first(self):
+        self.state.update(free=0, bad=2, reserved=35)
+        self.state['vols']['11'] = dict(name='rootfs_data', ebs=143, used=1000000)
+        self.prepare_upgrade(size=272 * LEB + 1, success=False)
         self.assertEqual(self.state['events'], [])
+        self.prepare_upgrade(size=272 * LEB)
+        self.assertEqual(self.state['reserved'], 38)
+        self.assertEqual(self.state['vols']['11']['ebs'], 133)
+        self.check_oem(7)
+
+    def test_oversize_and_no_space_fail_before_mutation(self):
+        for size in (0, 275 * LEB + 1, 2**63 - 1):
+            with self.subTest(size=size):
+                self.prepare_upgrade(size=size, success=False)
+                self.assertEqual(self.state['events'], [])
         self.state['free'] = 0
         self.prepare_upgrade(size=24000000, success=False)
         self.assertEqual(self.state['events'], [])

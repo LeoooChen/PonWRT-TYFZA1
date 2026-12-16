@@ -5,7 +5,10 @@ feeds: base, luci, packages, routing, telephony and video. The firmware keeps
 A55 code generation and
 the `aarch64_cortex-a55` primary APK architecture, adding
 `aarch64_cortex-a53` as a compatible architecture on first boot and upgrades.
-No other target's kernel repository is configured.
+The local repository in `/usr/share/tyfza1/kmods/` supplies optional modules
+and dependencies signed by the same build as the kernel. APK reads its index
+via `/lib/apk/repositories.d/tyfza1-kmods.list` even without a network connection.
+The index and packages are replaced with the root filesystem on upgrade.
 
 This is a default feed selection, not a source whitelist. Cortex-A55 runs A53
 userspace binaries directly. APK accepts `aarch64_cortex-a53` packages from
@@ -25,7 +28,10 @@ assembly transaction, which otherwise writes only the primary architecture.
 
 `port/configs/tyfza1-compat.config` is the authoritative selection. The sync
 script applies it to retained and custom configurations, and the build script
-checks every selection after `defconfig`.
+checks every selection after `defconfig`. The table covers the preinstalled
+packages (`=y`). Selections marked `=m` in that file, any other kmods built as
+`=m`, and their uninstalled dependencies go into the local repository.
+Keeping an APK there consumes flash without installing or loading its module.
 
 | Use | Dependencies included in the firmware |
 | --- | --- |
@@ -59,6 +65,7 @@ After flashing a firmware built with these changes:
 apk update
 apk add htop nano iperf3
 apk add luci-app-sqm luci-proto-wireguard luci-app-nlbwmon
+apk --no-network add kmod-usb-serial-option
 ```
 
 Application installation uses normal dependency resolution and signature
@@ -152,8 +159,7 @@ this validates userspace package handling, not physical VPN, SQM or forwarding
 performance on the ONU.
 
 The 2026-10-18 full build passed with 83 preinstalled kmod packages (170 module
-files). The generated rootfs is 8,067,088 bytes, below the 33,648,640-byte
-limit. A fresh copy of that rootfs passed first-boot architecture setup,
+files). That rootfs was 8,067,088 bytes. A fresh copy passed first-boot architecture setup,
 official index refresh, dependency resolution for 21 representative packages,
 and actual installation of htop, nano, iperf3, curl, btop and luci-app-commands.
 The five command-line programs ran successfully, curl accessed the official

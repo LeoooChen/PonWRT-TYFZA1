@@ -74,16 +74,23 @@ else: sys.exit(2)
     (project / "port/scripts").mkdir()
     shutil.copy2(root / "port/scripts/apply-luci-patches.sh", project / "port/scripts/apply-luci-patches.sh")
     shutil.copytree(root / "port/luci-patches", project / "port/luci-patches")
+    shutil.copytree(root / "port/host-patches", project / "port/host-patches")
     tree = work / "openwrt"
     (tree / "scripts").mkdir(parents=True)
     luci = tree / "feeds/luci"
     luci.mkdir(parents=True)
-    for patch in (root / "port/luci-patches").glob("*.patch"):
+    packages = tree / "feeds/packages"
+    (packages / "utils/ttyd/patches").mkdir(parents=True)
+    patches = [(luci, patch) for patch in (root / "port/luci-patches").glob("*.patch")]
+    patches.extend((packages, patch) for patch in (root / "port/host-patches").glob("*-defaults.patch"))
+    patches.append((packages, root / "port/host-patches/195-openvswitch-crc32c.patch"))
+    patches.append((packages, root / "port/host-patches/196-batman-native-cfg80211.patch"))
+    for feed, patch in patches:
         for line in patch.read_text().splitlines():
             if line.startswith("--- a/"):
                 name = line[6:]
-                original = subprocess.check_output(["git", "-C", str(root / "sources/openwrt/feeds/luci"), "show", "HEAD:" + name])
-                destination = luci / name
+                original = subprocess.check_output(["git", "-C", str(root / "sources/openwrt/feeds" / feed.name), "show", "HEAD:" + name])
+                destination = feed / name
                 destination.parent.mkdir(parents=True, exist_ok=True)
                 destination.write_bytes(original)
     feed_tool = tree / "scripts/feeds"
@@ -92,6 +99,28 @@ else: sys.exit(2)
     (tree / ".config").write_text("CONFIG_PACKAGE_luci=y\nCONFIG_PACKAGE_keep_me=y\n# CONFIG_PACKAGE_luci-theme-argon is not set\n# CONFIG_LUCI_LANG_zh_Hans is not set\n")
     for _ in range(2):
         subprocess.run(["sh", str(project / "scripts/prepare_luci_feeds.sh"), str(tree)], check=True)
+    samba = (packages / "net/samba4/files/samba.init").read_text()
+    assert samba.count("has_share=1") == 1
+    service = samba[samba.index("start_service() {"):samba.index("config_get_sane nice_value")]
+    service = service.replace("/etc/samba/smb.conf", "./smb.conf").replace("/var/etc/smb.conf", "./generated.conf")
+    service = service.replace("/usr/sbin/samba", "./samba")
+    service += """echo start
+}
+init_config() { has_share=$share; interfaces=$device; }
+start_service
+"""
+    for name in ("generated.conf", "custom.conf"):
+        (work / name).touch()
+    for target, share, device, expected in [
+            ("generated.conf", "0", "br-lan", ""), ("generated.conf", "1", "", ""),
+            ("generated.conf", "1", "br-lan", "start"), ("custom.conf", "0", "", "start")]:
+        link = work / "smb.conf"
+        link.symlink_to("./" + target)
+        result = subprocess.run(["sh", "-c", service], cwd=work, check=True, text=True,
+                                env={**os.environ, "share": share, "device": device}, capture_output=True)
+        assert result.stdout.strip() == expected
+        link.unlink()
+    assert "null passwords" not in (packages / "net/samba4/files/smb.conf.template").read_text()
     status_source = (luci / "modules/luci-mod-status/htdocs/luci-static/resources/view/status/include/10_system.js").read_text()
     assert status_source.count("var callHardwareStatus = rpc.declare") == 1
     assert "Realtek/RTL9617C（" in status_source

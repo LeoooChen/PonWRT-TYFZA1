@@ -85,7 +85,7 @@ PON 光口 · 双频 Wi-Fi 6 · 双 PE 硬件加速 · 单镜像双机型兼容
 
 ### 2. 通过原生 U-Boot 安装（推荐）
 
-#### 第一步：安装 U-Boot 1.7
+#### 第一步：安装 U-Boot 1.8
 
 参照 [TYFZA1 U-Boot 安装指南](https://github.com/LeoooChen/U-Boot-TYFZA1#安装) 完成安装，重启前请务必将安装器生成的 boot 备份复制到电脑或 U 盘保存。已安装该 U-Boot 的设备可跳过此步。
 
@@ -97,6 +97,8 @@ PON 光口 · 双频 Wi-Fi 6 · 双 PE 硬件加速 · 单镜像双机型兼容
 4. 浏览器访问 **[http://192.168.0.1](http://192.168.0.1/)**。
 
 #### 第三步：刷入固件
+
+首次刷机前，建议在原厂系统仍完整时，进入 U-Boot 的 **「备份 → 整片 Flash」**，将本机的 `nand0-main.bin`（256 MiB）保存到电脑。U-Boot 1.8 的「恢复原厂备份（保留 U-Boot）」需要这份文件，安装器生成的 2 MiB 引导备份只能用于恢复引导器。
 
 1. 首次刷机前，先在 **「OpenWrt 启动配置」** 中选择对应机型并保存：**全千兆版选 `conf-1`**，**2.5G 版选 `conf-0`**。
 2. 进入 **「刷机 → 刷写系统」**，选择 `sysupgrade.bin` 并点击 **「上传并刷写」**。
@@ -120,6 +122,8 @@ sysupgrade -n /tmp/sysupgrade.bin
 
 升级前可在 LuCI 下载配置备份。日常升级保留已有的网络、无线和 ONU 配置。
 
+当前源码已取消 rootfs 的固定大小限制。旧版（含 v0.9.3-beta）的升级程序仍会拒绝超过 32.09 MiB 的 rootfs。升级到大镜像前，先用能通过旧版检查、包含新版升级程序的固件过渡。原厂首次安装还没有释放旧系统卷，可用空间比完成迁移后小。
+
 ## 基础配置
 
 首次登录 **[http://192.168.1.1](http://192.168.1.1/)** 后请先设置管理员密码。主要配置入口如下：
@@ -138,7 +142,26 @@ sysupgrade -n /tmp/sysupgrade.bin
 - **默认热点**：全新刷入或恢复出厂后，`TYFZA1-2.4G` 和 `TYFZA1-5G` 默认开启，使用 WPA2，初始密码均为 `88888888`。保留配置升级会沿用已有无线设置。
 - **网口与 MAC**：`lan1`–`lan4` 与机身 LAN1–LAN4 一一对应（2.5G 版蓝口为 `lan1`），PON 业务接口为 `pon0`。业务 MAC 默认读取自原厂 `ELAN_MAC_ADDR`，可在网络接口中自定义；**「ONU → 线路与认证」** 中的 ONU MAC 用于 EPON 注册与 OAM。
 - **无线工作模式**：支持 AP、Client（STA）、Monitor 和 802.11s Mesh（每个射频支持运行一个主接口）。可使用单频段 STA 连接上级 Wi-Fi、另一频段开启 AP 组成无线中继。STA 支持 CCMP 及 PE/NI/FE 硬件加速（详见 [STA 实现记录](docs/sta-hardware-offload.md)）；Mesh 由 mac80211 转发并采用 SAE 软件加密。
-- **DFS 信道**：选用 5 GHz DFS 信道时，无线会先执行雷达检测（CAC），完成后自动广播 SSID。
+- **5 GHz 频宽**：中国区使用 149、153、157、161 信道时最高选 80 MHz，165 信道选 20 MHz。旧配置超出这些频宽时，AP 自动降低频宽，保留主信道和原配置。
+
+### USB 硬盘与局域网共享
+
+全千兆版和 2.5G 版都支持 USB 存储，支持 ext4、NTFS、exFAT 和 FAT32。插入硬盘后，在 **「系统 → 挂载点」** 确认分区已挂载。长期使用建议按 UUID 固定挂载目录，例如 `/mnt/disk`，避免换盘后共享到其他分区。
+
+当前源码构建已内置 Samba 4 和中文管理页。已发布的 v0.9.3-beta 需先安装 `luci-app-samba4` 和 `luci-i18n-samba4-zh-cn`。
+
+1. 通过 SSH 创建一个仅用于共享的账号，按提示设置独立密码。
+
+   ```sh
+   . /lib/functions.sh
+   user_exists nas || user_add nas "" "$(group_add_next nas)"
+   smbpasswd -a nas
+   ```
+
+2. 在 **「服务 → 网络共享」** 选择 `lan`，添加共享目录。名称填 `Data`，路径选硬盘上已有的目录，例如 `/mnt/disk/Data`。允许用户填 `nas`，勾选「只读」，关闭「允许访客」，保存并应用。
+3. Windows 文件资源管理器打开 `\\192.168.1.1\Data`，macOS 访达按 ⌘K 输入 `smb://192.168.1.1/Data`。请换成设备实际的 LAN 地址。
+
+需要写入时，先确认 `nas` 对目标目录有写权限，再取消「只读」。请在「挂载点」卸载硬盘后再拔线。
 
 ## 软件包管理
 
@@ -152,6 +175,7 @@ apk add htop nano iperf3
 ```
 
 - **开箱预装**：内置 SFTP 服务端、MACVLAN 以及 VPN、SQM、透明代理、多 WAN 和流量统计插件所需的内核模块与运行库，完整清单见 [tyfza1-compat.config](port/configs/tyfza1-compat.config)。
+- **按需安装**：当前源码把同一次构建的可选内核模块和配套依赖放进本地签名软件源。用 LuCI 或 `apk add` 安装应用时，APK 自动安装所需依赖。未安装的模块只占闪存，不会随系统启动加载。普通应用仍从在线软件源下载。
 - **架构兼容**：Cortex-A55 可直接运行官方 `aarch64_cortex-a53` 用户态软件包，同时支持添加第三方 APK 源或安装本地 `.apk` 包（新增内核模块需匹配本固件内核 ABI）。详见 [APK 兼容说明](port/APK_COMPATIBILITY.md)。
 
 ## 硬件加速架构
@@ -199,9 +223,9 @@ sh scripts/prepare_luci_feeds.sh sources/openwrt
 make -C sources/openwrt menuconfig
 ```
 
-后续构建会自动保留 `.config`，也可通过环境变量 `TYFZA1_CONFIG` 指定配置文件。同步脚本会自动合并 `port/configs/tyfza1-compat.config` 中的预装依赖。
+后续构建会自动保留 `.config`，也可通过环境变量 `TYFZA1_CONFIG` 指定配置文件。同步脚本会自动合并 `port/configs/tyfza1-compat.config` 中的依赖，`=y` 表示预装，`=m` 表示打包供按需安装。自行选为 `=m` 的 kmod 也会进入本地源。
 
-> 固件沿用原厂 UBI 卷编号（内核上限 6 MiB，rootfs 上限约 32.09 MiB），构建脚本会自动校验镜像体积；刷入和升级时自动按 rootfs 体积调整可写数据卷大小。
+> U-Boot 1.7 及以上版本和新版系统升级程序按本机 UBI 容量检查 rootfs，按整块分配空间，并为可写数据卷至少保留 16 MiB。升级时会扣除需要补足的坏块备用空间，保留原厂数据备份卷。内核 FIT 仍受引导程序 6 MiB 读取范围限制。
 
 </details>
 

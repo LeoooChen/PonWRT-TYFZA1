@@ -1,0 +1,40 @@
+--- a/modules/luci-mod-network/htdocs/luci-static/resources/view/network/wireless.js
++++ b/modules/luci-mod-network/htdocs/luci-static/resources/view/network/wireless.js
+@@ -350,5 +350,6 @@
+ 			const wifidevs = data[0];
+ 			const freqlist = data[1];
++			this.frequencies = freqlist;
+ 
+ 			freqlist.forEach(freq => {
+ 				if (!freq.band)
+@@ -615,5 +616,30 @@
+ 	},
+ 
++	channelWidthAllowed: function(htmode, band, channel) {
++		if (channel === 'auto' || (band !== '5g' && band !== '2g'))
++			return true;
++
++		const primary = Number(channel);
++		const width = Number(/(160|80|40|20)/.exec(htmode)?.[1] || 20);
++		const group = primary >= 149 ? 149 : primary >= 100 ? 100 : 36;
++		const first = band === '5g' ? primary - (primary - group) % (width / 5)
++			: width === 40 && primary >= 7 ? primary - 4 : primary;
++
++		for (let sub = first; sub < first + width / 5; sub += 4) {
++			const freq = this.frequencies.find(entry => entry.band + 'g' === band && entry.channel === sub);
++			if (!freq || freq.flags.includes('no_ir') || freq.flags.includes('no_20mhz') ||
++			    (/^HE/.test(htmode) && freq.flags.includes('no_he')) ||
++			    (width >= 80 && freq.flags.includes('no_' + width + 'mhz')) ||
++			    (width >= 40 && freq.flags.includes((sub - first) % 8 ? 'no_ht40-' : 'no_ht40+')))
++				return false;
++		}
++
++		return true;
++	},
++
+ 	write: function(section_id, value) {
++		if (!this.channelWidthAllowed(...value))
++			return Promise.reject(new TypeError('当前信道不支持所选频宽，请降低频宽或更换信道。'));
++
+ 		uci.set('wireless', section_id, 'htmode', value[0] || null);
+ 

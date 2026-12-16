@@ -8,7 +8,7 @@ BEGIN {
 	split("luci-mod-status luci-mod-network luci-app-package-manager rpcd-mod-iwinfo libiwinfo20230701 wifi-scripts luci-base luci-compat luci-lua-runtime luci-lib-base luci-lib-ip luci-lib-jsonc luci-lib-nixio ucode libucode20230711 ucode-mod-lua", names, " ")
 	for (i in names) required[names[i]] = 1
 	# These image packages carry board-specific fixes. Some have alternative variants.
-	split("base-files apk-mbedtls apk-openssl uclient-fetch libuclient20201210 netifd firewall4 dnsmasq dnsmasq-full uhttpd ttyd wpad-mbedtls", patched, " ")
+	split("base-files apk-mbedtls apk-openssl uclient-fetch libuclient20201210 netifd firewall4 dnsmasq dnsmasq-full uhttpd ttyd wpad-mbedtls samba4-server samba4-libs luci-app-samba4", patched, " ")
 	for (i in patched) local_build[patched[i]] = 1
 }
 {

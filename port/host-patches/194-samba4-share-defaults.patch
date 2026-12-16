@@ -1,0 +1,39 @@
+--- a/net/samba4/Makefile
++++ b/net/samba4/Makefile
+@@ -4,5 +4,5 @@
+ PKG_NAME:=samba
+ PKG_VERSION:=4.24.5
+-PKG_RELEASE:=1
++PKG_RELEASE:=2
+ 
+ PKG_SOURCE:=$(PKG_NAME)-$(PKG_VERSION).tar.gz
+--- a/net/samba4/files/samba.init
++++ b/net/samba4/files/samba.init
+@@ -110,4 +110,5 @@
+ 	[ -z "$name" ] || [ -z "$path" ] && return
++	has_share=1
+ 
+ 	{
+ 		printf "\n[$name]\n\tpath = %s\n" "$path"
+@@ -187,2 +188,3 @@
+ start_service() {
++	local has_share=0 interfaces=""
+ 	init_config
+@@ -193,4 +195,8 @@
+ 	fi
+ 
++	if [ "$(readlink /etc/samba/smb.conf)" = /var/etc/smb.conf ] && [ ! -x /usr/sbin/samba ]; then
++		[ "$has_share" -eq 1 ] && [ -n "$interfaces" ] || return 0
++	fi
++
+ 	config_get_sane nice_value extra samba_nice 0
+ 
+--- a/net/samba4/files/smb.conf.template
++++ b/net/samba4/files/smb.conf.template
+@@ -36,6 +36,3 @@
+ 	map to guest = Bad User
+ 
+-	## allow client access to accounts that have null passwords. 
+-	null passwords = yes
+-
+ 	## The old plaintext passdb backend. Some Samba features will not work if this passdb backend is used. (NOTE: enabled for size reasons)

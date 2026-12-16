@@ -59,31 +59,35 @@ tyfza1_kernel_fits() {
 tyfza1_plan_storage() {
 	local ubidev="$1" rootvol="$2" size="$3"
 	local path="/sys/class/ubi/$rootvol" data free root_ebs data_ebs=0
-	local leb=$(cat "$path/usable_eb_size")
+	local leb total_ebs max_root
+	local bad reserved shortfall bad_limit=$((2048 * 20 / 1024))
 	case "$(cat "$path/name"):$rootvol" in
 		ubi_r0:${ubidev}_4|ubi_r1:${ubidev}_7) ;;
 		*) echo "Unexpected TYFZA1 root volume: $rootvol" >&2; return 1 ;;
 	esac
-	[ "$size" -gt 0 ] && [ "$size" -le 33648640 ] || {
-		echo "Root image must fit the 33648640-byte OEM slot limit" >&2
-		return 1
-	}
-	free=$(cat "/sys/class/ubi/$ubidev/avail_eraseblocks")
-	root_ebs=$(cat "$path/reserved_ebs")
+	leb=$(cat "$path/usable_eb_size") && [ "$leb" -gt 0 ] || return 1
+	free=$(cat "/sys/class/ubi/$ubidev/avail_eraseblocks") && [ "$free" -ge 0 ] || return 1
+	bad=$(cat "/sys/class/ubi/$ubidev/bad_peb_count") && [ "$bad" -ge 0 ] || return 1
+	reserved=$(cat "/sys/class/ubi/$ubidev/reserved_for_bad") && [ "$reserved" -ge 0 ] || return 1
+	root_ebs=$(cat "$path/reserved_ebs") && [ "$root_ebs" -gt 0 ] || return 1
 	data=$(tyfza1_find_volume "$ubidev" rootfs_data) || data=
 	if [ -n "$data" ]; then
 		[ "$data" = "${ubidev}_11" ] || return 1
-		data_ebs=$(cat "/sys/class/ubi/$data/reserved_ebs")
+		data_ebs=$(cat "/sys/class/ubi/$data/reserved_ebs") && [ "$data_ebs" -gt 0 ] || return 1
 	else
 		# Never overwrite a differently named volume occupying ID 11.
 		[ ! -e "/sys/class/ubi/${ubidev}_11" ] || return 1
 	fi
-	TYFZA1_ROOT_BYTES=$(( (size + leb - 1) / leb * leb ))
-	TYFZA1_DATA_BYTES=$(( (free + root_ebs + data_ebs) * leb - TYFZA1_ROOT_BYTES ))
-	[ "$TYFZA1_DATA_BYTES" -ge 16777216 ] || {
-		echo "Insufficient UBI space for rootfs and writable data" >&2
+	total_ebs=$((free + root_ebs + data_ebs))
+	shortfall=$((bad_limit - bad - reserved))
+	[ "$shortfall" -le 0 ] || total_ebs=$((total_ebs - shortfall))
+	max_root=$(( (total_ebs - (16777216 + leb - 1) / leb) * leb ))
+	[ "$size" -gt 0 ] && [ "$size" -le "$max_root" ] || {
+		echo "Cannot fit $size-byte rootfs in $total_ebs UBI blocks of $leb bytes with 16 MiB reserved for writable data" >&2
 		return 1
 	}
+	TYFZA1_ROOT_BYTES=$(( (size + leb - 1) / leb * leb ))
+	TYFZA1_DATA_BYTES=$((total_ebs * leb - TYFZA1_ROOT_BYTES))
 }
 
 tyfza1_resize_root() {

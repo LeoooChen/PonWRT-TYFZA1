@@ -68,6 +68,10 @@ printf 'CONFIG_VERSION_REPO="https://downloads.openwrt.org/snapshots"\nCONFIG_SI
 # Keep the common plugin dependencies in existing and custom build configs.
 while IFS= read -r setting; do
     case "$setting" in
+        CONFIG_PACKAGE_*=m)
+            option=${setting%%=*}
+            if grep -qxF "$option=y" "$TREE/.config"; then continue; fi
+            ;;
         CONFIG_PACKAGE_*=y) option=${setting%%=*} ;;
         '# CONFIG_PACKAGE_'*' is not set') option=${setting#\# }; option=${option%% *} ;;
         *) continue ;;
