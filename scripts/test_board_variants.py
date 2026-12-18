@@ -52,9 +52,29 @@ with tempfile.TemporaryDirectory(prefix='board-variants-') as directory:
                         p.get('label') == label.encode() + b'\0']
             assert len(matching) == 1, (board, label)
             assert cells(matching[0]['gpios'])[1:] == expected, (board, label)
-        assert {names(p['label'])[0] for n, p in native.items()
-                if n.startswith('/leds/')} == set(original['leds'])
-        assert cells(native['/led-button/lights-toggle']['gpios'])[1:] == original['lights_toggle']
+        lamps = {names(props['label'])[0]: props for path, props in native.items()
+                 if path.startswith('/leds/') and path.count('/') == 2 and 'label' in props}
+        assert set(lamps) == set(original['leds'])
+        button = '/led-button' if board else '/leds/led-button'
+        assert cells(native[button + '/lights-toggle']['gpios'])[1:] == original['lights_toggle']
+        if board:
+            assert 'panel-id-gpios' not in native['/leds']
+        else:
+            assert '/led-button' not in native
+            straps = cells(native['/leds']['panel-id-gpios'])
+            assert straps[1::3] == [111, 112, 113] and straps[2::3] == [0, 0, 0]
+            for panel, node in enumerate((button, '/leds/asic-led-button')):
+                assert ('asic-panel' in native[node]) == bool(panel)
+                assert names(native[node]['compatible']) == ['gpio-keys-polled']
+                key = native[node + '/lights-toggle']
+                assert cells(key['gpios'])[1:] == baseline[str(panel)]['lights_toggle']
+                assert key['linux,code'] == native[button + '/lights-toggle']['linux,code']
+            for label, props in lamps.items():
+                reference = 'LED_USB0' if label == 'LED_USB1' else label
+                if label.startswith('LED_EPHY'):
+                    reference = f'LED_EPHY{3 - int(label[-1])}'
+                actual = cells(props.get('asic-gpios', props['gpios']))[1:]
+                assert actual == baseline['1']['leds'][reference], (label, actual)
         ni = native['/soc/ethernet@4f4300000']
         mdio = next(p for n, p in native.items() if p.get('compatible') == b'realtek,rtl9617c-mdio\0')
         lan_phys = cells(ni['realtek,lan-phys'])

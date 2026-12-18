@@ -40,6 +40,22 @@ this board uses `LED_USB1` on GPIO2. USB defaults use the selected board name.
 Preserved configurations referencing the nonexistent USB0 LED are migrated on
 the 2.5G board. Existing custom LAN LED bindings remain intact.
 
+The Ethernet configuration and front panel can differ on 2.5G units. GPIO113
+through GPIO111 select the original ASIC panel for pattern 001. The default
+wiring remains in use for 000 and unrecognized patterns. At boot the factory
+service also selects ASIC wiring for the 2.5G unit with original OMCI_SW_VER1
+`11DXF30001` reported in issue #50. This uses the imported factory value and
+leaves the PON identity and boot configuration unchanged. The report confirms
+GPIO0/1/3/4 for LAN1–4 and GPIO11/12 for power and phone. The ASIC button on
+GPIO67 and USB socket on GPIO7 follow the OEM ASIC tree and board_init.sh.
+The 2.5G LED class names stay the same for both layouts.
+
+For a unit with different wiring, set `system.led_control.panel` to `asic`
+or `fpga` in UCI, commit `system` and reboot. Removing the option or using
+`auto` restores detection. The four-GbE tree has no selector and ignores
+this option. Physical confirmation of the affected units' strap values and
+button operation is pending.
+
 The RTL8221B LED0 remains a PHY output. The PHY initializes its original function
 register (MMD31 0xd032=0x00a7); NI registers `LED_8221B_P4_0` with the shared LED
 controller. Brightness 0/1/2 selects off/on/PHY link-and-activity through

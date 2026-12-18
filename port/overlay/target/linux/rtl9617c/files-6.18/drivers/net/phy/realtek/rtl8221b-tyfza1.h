@@ -221,6 +221,34 @@ error:
 	return ret;
 }
 
+static int rtl8221b_tyfza1_read_status(struct phy_device *phydev)
+{
+	int speed = phydev->speed, duplex = phydev->duplex;
+	bool was_up = phydev->link;
+	int status, ret;
+
+	status = phy_read_mmd(phydev, MDIO_MMD_VEND2, RTL822X_VND2_C22_REG(MII_BMSR));
+	if (status < 0)
+		return status;
+	if (!was_up) {
+		status = phy_read_mmd(phydev, MDIO_MMD_VEND2, RTL822X_VND2_C22_REG(MII_BMSR));
+		if (status < 0)
+			return status;
+	}
+	ret = rtl822x_c45_read_status(phydev);
+	if (ret < 0 || !phydev->link)
+		return ret;
+	if (!(status & BMSR_LSTATUS) ||
+	    (phydev->speed != SPEED_10 && phydev->speed != SPEED_100 &&
+	     phydev->speed != SPEED_1000 && phydev->speed != SPEED_2500) ||
+	    (was_up && (speed != phydev->speed || duplex != phydev->duplex))) {
+		phydev->link = 0;
+		phydev->speed = SPEED_UNKNOWN;
+		phydev->duplex = DUPLEX_UNKNOWN;
+	}
+	return 0;
+}
+
 static int rtl8221b_tyfza1_get_features(struct phy_device *phydev)
 {
 	int ret = rtl8221b_wait_ready(phydev);

@@ -2,7 +2,7 @@
 
 # PonWRT-TYFZA1
 
-**天翼 TYFZA1 光猫的原生 OpenWrt 固件 · v0.9.3-beta**
+**天翼 TYFZA1 光猫的原生 OpenWrt 固件 · v0.9.4-beta**
 
 PON 光口 · 双频 Wi-Fi 6 · 双 PE 硬件加速 · 单镜像双机型兼容
 
@@ -122,7 +122,7 @@ sysupgrade -n /tmp/sysupgrade.bin
 
 升级前可在 LuCI 下载配置备份。日常升级保留已有的网络、无线和 ONU 配置。
 
-当前源码已取消 rootfs 的固定大小限制。旧版（含 v0.9.3-beta）的升级程序仍会拒绝超过 32.09 MiB 的 rootfs。升级到大镜像前，先用能通过旧版检查、包含新版升级程序的固件过渡。原厂首次安装还没有释放旧系统卷，可用空间比完成迁移后小。
+从 v0.9.4-beta 起，升级时按实际可用空间检查 rootfs 大小。旧版（含 v0.9.3-beta）的升级程序仍会拒绝超过 32.09 MiB 的 rootfs。升级到大镜像前，先用能通过旧版检查、包含新版升级程序的固件过渡。原厂首次安装还没有释放旧系统卷，可用空间比完成迁移后小。
 
 ## 基础配置
 
@@ -148,7 +148,7 @@ sysupgrade -n /tmp/sysupgrade.bin
 
 全千兆版和 2.5G 版都支持 USB 存储，支持 ext4、NTFS、exFAT 和 FAT32。插入硬盘后，在 **「系统 → 挂载点」** 确认分区已挂载。长期使用建议按 UUID 固定挂载目录，例如 `/mnt/disk`，避免换盘后共享到其他分区。
 
-当前源码构建已内置 Samba 4 和中文管理页。已发布的 v0.9.3-beta 需先安装 `luci-app-samba4` 和 `luci-i18n-samba4-zh-cn`。
+从 v0.9.4-beta 起，固件内置 Samba 4 和中文管理页。v0.9.3-beta 需先安装 `luci-app-samba4` 和 `luci-i18n-samba4-zh-cn`。
 
 1. 通过 SSH 创建一个仅用于共享的账号，按提示设置独立密码。
 
@@ -165,7 +165,7 @@ sysupgrade -n /tmp/sysupgrade.bin
 
 ## 软件包管理
 
-v0.9.3-beta 内置 `ip-full`、`dnsmasq-full` 和 `kmod-dummy`。可用 `ip link add dummy0 type dummy` 创建虚拟接口。
+固件内置 `ip-full`、`dnsmasq-full` 和 `kmod-dummy`。可用 `ip link add dummy0 type dummy` 创建虚拟接口。
 
 固件已配置 OpenWrt 官方 snapshot 软件源及签名公钥，可通过 LuCI **「系统 → 软件包」** 或终端直接安装应用：
 
@@ -175,7 +175,7 @@ apk add htop nano iperf3
 ```
 
 - **开箱预装**：内置 SFTP 服务端、MACVLAN 以及 VPN、SQM、透明代理、多 WAN 和流量统计插件所需的内核模块与运行库，完整清单见 [tyfza1-compat.config](port/configs/tyfza1-compat.config)。
-- **按需安装**：当前源码把同一次构建的可选内核模块和配套依赖放进本地签名软件源。用 LuCI 或 `apk add` 安装应用时，APK 自动安装所需依赖。未安装的模块只占闪存，不会随系统启动加载。普通应用仍从在线软件源下载。
+- **按需安装**：固件内置的本地签名软件源包含同一次构建的可选内核模块和配套依赖。用 LuCI 或 `apk add` 安装应用时，APK 自动安装所需依赖。未安装的模块只占闪存，不会随系统启动加载。普通应用仍从在线软件源下载。
 - **架构兼容**：Cortex-A55 可直接运行官方 `aarch64_cortex-a53` 用户态软件包，同时支持添加第三方 APK 源或安装本地 `.apk` 包（新增内核模块需匹配本固件内核 ABI）。详见 [APK 兼容说明](port/APK_COMPATIBILITY.md)。
 
 ## 硬件加速架构
@@ -198,7 +198,7 @@ PonWRT-TYFZA1 利用 RTL9617C 内置的两颗 MIPS32 / Taroko 包处理核心（
 工作流会自动获取编译依赖、运行时文件与 FIT 签名材料，无需配置本地环境：
 
 1. **Fork** 本仓库，并在仓库的 **Actions** 页面启用工作流。
-2. 打开 **Build TYFZA1 firmware → Run workflow**，选择目标分支并填写 `release_tag`（例如 `v0.9.3-beta`）。
+2. 打开 **Build TYFZA1 firmware → Run workflow**，选择目标分支并填写 `release_tag`（例如 `v0.9.4-beta`）。
 3. 如需自定义软件包，可将配置文件提交至仓库，并在 `config_file` 中填写相对路径；如需覆写已有 Release，勾选 `replace_release`。
 4. 构建完成后，在 **Releases** 或该次运行的 **Artifacts → firmware-and-build-log** 中下载成品固件。
 

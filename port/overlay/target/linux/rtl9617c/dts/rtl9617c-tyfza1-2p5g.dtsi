@@ -4,21 +4,43 @@
 	model = "Tianyi TYFZA1 (RTL9617C, 2.5G LAN)";
 	compatible = "tianyi,tyfza1-2p5g", "tianyi,tyfza1", "realtek,rtl9617c";
 
+	/delete-node/ led-button;
 	leds {
+		panel-id-gpios = <&gpio0 111 GPIO_ACTIVE_HIGH>,
+				 <&gpio0 112 GPIO_ACTIVE_HIGH>,
+				 <&gpio0 113 GPIO_ACTIVE_HIGH>;
 		/delete-node/ usb0;
-		internet { gpios = <&gpio0 71 GPIO_ACTIVE_LOW>; };
-		power { gpios = <&gpio0 70 GPIO_ACTIVE_LOW>; };
-		phone { gpios = <&gpio0 139 GPIO_ACTIVE_LOW>; };
-		lan0 { gpios = <&gpio0 11 GPIO_ACTIVE_HIGH>; };
-		lan1 { gpios = <&gpio0 12 GPIO_ACTIVE_HIGH>; };
+		internet { gpios = <&gpio0 71 GPIO_ACTIVE_LOW>; asic-gpios = <&gpio0 2 GPIO_ACTIVE_LOW>; };
+		power { gpios = <&gpio0 70 GPIO_ACTIVE_LOW>; asic-gpios = <&gpio0 11 GPIO_ACTIVE_HIGH>; };
+		phone { gpios = <&gpio0 139 GPIO_ACTIVE_LOW>; asic-gpios = <&gpio0 12 GPIO_ACTIVE_HIGH>; };
+		lan0 { gpios = <&gpio0 11 GPIO_ACTIVE_HIGH>; asic-gpios = <&gpio0 0 GPIO_ACTIVE_LOW>; };
+		lan1 { gpios = <&gpio0 12 GPIO_ACTIVE_HIGH>; asic-gpios = <&gpio0 1 GPIO_ACTIVE_LOW>; };
 		lan2 { gpios = <&gpio0 3 GPIO_ACTIVE_LOW>; };
 		lan3 { gpios = <&gpio0 4 GPIO_ACTIVE_LOW>; };
-		usb1 { gpios = <&gpio0 2 GPIO_ACTIVE_LOW>; };
-		wps { gpios = <&gpio0 140 GPIO_ACTIVE_HIGH>; };
-	};
+		usb1 { gpios = <&gpio0 2 GPIO_ACTIVE_LOW>; asic-gpios = <&gpio0 7 GPIO_ACTIVE_HIGH>; };
+		wps { gpios = <&gpio0 140 GPIO_ACTIVE_HIGH>; asic-gpios = <&gpio0 5 GPIO_ACTIVE_HIGH>; };
 
-	led-button {
-		lights-toggle { gpios = <&gpio0 66 GPIO_ACTIVE_LOW>; };
+		led-button {
+			compatible = "gpio-keys-polled";
+			poll-interval = <20>;
+			lights-toggle {
+				label = "lights_toggle";
+				linux,code = <KEY_LIGHTS_TOGGLE>;
+				gpios = <&gpio0 66 GPIO_ACTIVE_LOW>;
+				debounce-interval = <60>;
+			};
+		};
+		asic-led-button {
+			compatible = "gpio-keys-polled";
+			asic-panel;
+			poll-interval = <20>;
+			lights-toggle {
+				label = "lights_toggle";
+				linux,code = <KEY_LIGHTS_TOGGLE>;
+				gpios = <&gpio0 67 GPIO_ACTIVE_LOW>;
+				debounce-interval = <60>;
+			};
+		};
 	};
 };
 

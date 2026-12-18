@@ -32,7 +32,7 @@ shim = r'''
 #define ETH_HLEN 14
 #define VLAN_HLEN 4
 #define ETH_FCS_LEN 4
-struct rtl_xram { unsigned int sgmii_speed; void *sgmii; int qm_rx, shaper_lock; };
+struct rtl_xram { void *sgmii; int qm_rx, shaper_lock; };
 struct rtl_lan { struct rtl_xram *shared; unsigned int port; };
 struct phy_device { int link, speed, duplex; };
 struct net_device { struct rtl_lan lan; struct phy_device *phydev; int max_mtu; };
@@ -72,13 +72,13 @@ int main(void) {
         unsigned int cfg=(PORT_STATIC+port*PORT_STRIDE)/4, glb=(PORT_GLB+port*PORT_STRIDE)/4;
         dev.lan.port=port; phy.speed=speeds[i]; phy.duplex=duplex;
         regs[cfg]=0xa5a5a5af; regs[glb]=0x1234567f;
-        shared.sgmii_speed=0; calls=0; shaper_accesses=0;
+        calls=0; shaper_accesses=0;
         rtl_adjust_link(&dev);
         assert(regs[cfg] == ((0xa5a5a5af & ~15U) | interface_mode[port][i]));
         assert((regs[glb]&~3U) == (0x1234567f&~3U));
         assert((regs[glb]&3U) == ((speeds[i]==10?1U:0U) | (duplex==0?2U:0U)));
         assert(calls == (port==4));
-        if(port==4) assert(s3_speed==speeds[i] && shared.sgmii_speed==speeds[i]);
+        if(port==4) assert(s3_speed==speeds[i]);
         assert(!shared.shaper_lock && shaper_accesses==(shared.qm_rx?2U:0U));
         if(shared.qm_rx) {
             assert(regs[0x9310/4]==(0xc0000000U | (8+port)));
@@ -87,6 +87,9 @@ int main(void) {
         shaper_accesses=0;
         phy.link=0; uint32_t saved=regs[cfg]; rtl_adjust_link(&dev); assert(regs[cfg]==saved); phy.link=1;
         assert(!shaper_accesses);
+        rtl_adjust_link(&dev);
+        assert(calls == (port==4 ? 2 : 0));
+        assert(!shared.shaper_lock && shaper_accesses==(shared.qm_rx?2U:0U));
     }
     puts("160 link cases: MAC interface, duplex, link up/down and negotiated QM shaper rate");
 }

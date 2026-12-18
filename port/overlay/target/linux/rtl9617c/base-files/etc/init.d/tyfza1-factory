@@ -3,6 +3,37 @@
 # Populate per-unit firmware before boot's kmodloader probes the radios.
 START=09
 
+tyfza1_select_panel() {
+	local driver=/sys/bus/platform/drivers/tyfza1-leds
+	local parameter=/sys/module/leds_tyfza1/parameters/panel
+	local layout current version
+
+	[ -e /sys/devices/platform/leds/of_node/panel-id-gpios ] || return 0
+	layout=$(uci -q get system.led_control.panel)
+	case "$layout" in
+		asic) layout=1 ;;
+		fpga) layout=0 ;;
+		auto|'')
+			version=$(uci -q -c /var/run/tyfza1-factory get pon_factory.pon.software_version)
+			[ "$version" = 11DXF30001 ] || return 0
+			layout=1
+			;;
+		*) return 1 ;;
+	esac
+	read -r current < "$parameter" || return 1
+	[ "$current" != "$layout" ] || return 0
+	printf '%s\n' "$layout" > "$parameter" || return 1
+	if ! printf 'leds\n' > "$driver/unbind"; then
+		printf '%s\n' "$current" > "$parameter"
+		return 1
+	fi
+	if ! printf 'leds\n' > "$driver/bind"; then
+		printf '%s\n' "$current" > "$parameter"
+		printf 'leds\n' > "$driver/bind"
+		return 1
+	fi
+}
+
 start() {
 	local source=/tmp/tyfza1-factory-source
 	local runtime=/tmp/tyfza1-factory
@@ -33,6 +64,7 @@ start() {
 		printf 'tyfza1-factory: %s\n' "$line" > /dev/kmsg
 	done < /tmp/log/tyfza1-factory.log
 	if [ "$mounted" = 1 ]; then umount "$source"; else rm -rf "$source"; fi
+	tyfza1_select_panel || echo 'tyfza1-factory: panel selection failed' > /dev/kmsg
 	# NI registers belong to the preceding boot, not to the factory identity.
 	# Like stock, all LAN switch ports share ELAN; netifd applies user overrides later.
 	if [ -f "$runtime/lan_mac" ]; then

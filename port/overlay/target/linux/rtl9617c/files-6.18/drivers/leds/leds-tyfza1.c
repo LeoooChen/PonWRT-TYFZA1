@@ -5,6 +5,7 @@
 #include <linux/module.h>
 #include <linux/mutex.h>
 #include <linux/of.h>
+#include <linux/of_platform.h>
 #include <linux/platform_device.h>
 #include <linux/property.h>
 #include <linux/tyfza1-led.h>
@@ -17,6 +18,8 @@ struct tyfza1_gpio_led {
 static DEFINE_MUTEX(tyfza1_led_lock);
 static LIST_HEAD(tyfza1_led_list);
 static unsigned int tyfza1_led_mode = 2;
+static int panel = -1;
+module_param(panel, int, 0644);
 
 static int tyfza1_led_output(struct tyfza1_led *led)
 {
@@ -124,16 +127,64 @@ static void tyfza1_gpio_unregister(void *data)
 	tyfza1_led_unregister(data);
 }
 
+static int tyfza1_panel_id(struct device *dev)
+{
+	struct gpio_descs *pins;
+	unsigned long value = 0;
+	int ret, selected = READ_ONCE(panel);
+
+	if (!device_property_present(dev, "panel-id-gpios"))
+		return 0;
+	if (selected != -1)
+		return selected == 0 || selected == 1 ? selected : -EINVAL;
+	pins = devm_gpiod_get_array(dev, "panel-id", GPIOD_IN);
+	if (IS_ERR(pins))
+		return PTR_ERR(pins);
+	if (pins->ndescs != 3)
+		return -EINVAL;
+	ret = gpiod_get_array_value_cansleep(pins->ndescs, pins->desc, pins->info, &value);
+	if (ret)
+		return ret;
+	if (value > 1)
+		dev_warn(dev, "Unknown panel ID %lu, keeping default wiring\n", value);
+	return value == 1;
+}
+
+static void tyfza1_button_unregister(void *data)
+{
+	of_platform_device_destroy(data, NULL);
+}
+
 static int tyfza1_led_probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
+	int asic = tyfza1_panel_id(dev);
 	int ret;
 
+	if (asic < 0)
+		return dev_err_probe(dev, asic, "panel ID GPIOs\n");
+	WRITE_ONCE(panel, asic);
+	dev_info(dev, "Panel wiring %s\n", asic ? "ASIC" : "default");
 	device_for_each_child_node_scoped(dev, child) {
 		struct tyfza1_gpio_led *gpio;
 		struct tyfza1_led *led;
 		struct led_init_data init = { .fwnode = child };
 		const char *state;
+		const char *connection = NULL;
+
+		if (of_device_is_compatible(to_of_node(child), "gpio-keys-polled")) {
+			struct platform_device *button;
+
+			if (fwnode_property_present(child, "asic-panel") != asic)
+				continue;
+			button = of_platform_device_create(to_of_node(child), NULL, dev);
+			if (!button)
+				return dev_err_probe(dev, -ENODEV, "panel button\n");
+			ret = devm_add_action_or_reset(dev, tyfza1_button_unregister, &button->dev);
+			if (ret)
+				return ret;
+			continue;
+		}
 
 		gpio = devm_kzalloc(dev, sizeof(*gpio), GFP_KERNEL);
 		if (!gpio)
@@ -141,7 +192,9 @@ static int tyfza1_led_probe(struct platform_device *pdev)
 		led = &gpio->led;
 		led->cdev.max_brightness = 1;
 		led->output = tyfza1_gpio_output;
-		gpio->gpio = devm_fwnode_gpiod_get(dev, child, NULL, GPIOD_ASIS, NULL);
+		if (asic && fwnode_property_present(child, "asic-gpios"))
+			connection = "asic";
+		gpio->gpio = devm_fwnode_gpiod_get(dev, child, connection, GPIOD_ASIS, NULL);
 		if (IS_ERR(gpio->gpio))
 			return dev_err_probe(dev, PTR_ERR(gpio->gpio), "LED GPIO\n");
 		if (!fwnode_property_read_string(child, "default-state", &state))

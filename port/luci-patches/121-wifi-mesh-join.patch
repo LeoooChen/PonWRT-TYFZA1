@@ -1,0 +1,155 @@
+--- a/modules/luci-mod-network/htdocs/luci-static/resources/view/network/wireless.js
++++ b/modules/luci-mod-network/htdocs/luci-static/resources/view/network/wireless.js
+@@ -2397,11 +2397,16 @@
+ 			const ssidval = (ssidopt && ssidopt.isValid('_new_')) ? ssidopt.formvalue('_new_') : null;
+ 			const bssidval = (bssidopt && bssidopt.isValid('_new_')) ? bssidopt.formvalue('_new_') : null;
+ 			const zoneval = zoneopt ? zoneopt.formvalue('_new_') : null;
++			const mesh = bss.mode == 'Mesh Point';
+ 			const enc = L.isObject(bss.encryption) ? bss.encryption : null;
+ 			const is_wep = (enc && Array.isArray(enc.wep));
+ 			const is_psk = (enc && Array.isArray(enc.wpa) && L.toArray(enc.authentication).some(a => a == 'psk'));
+ 			const is_sae = (enc && Array.isArray(enc.wpa) && L.toArray(enc.authentication).some(a => a == 'sae'));
+ 
++			if (mesh && (!nameval || !(bss.ssid || ssidval))) {
++				ui.addNotification(null, E('p', '请选择要接入的网络并填写 Mesh ID。'));
++				return;
++			}
+ 			if (nameval == null || (passopt && passval == null))
+ 				return;
+ 
+@@ -2448,10 +2453,14 @@
+ 
+ 				uci.add('wireless', 'wifi-iface', section_id);
+ 				uci.set('wireless', section_id, 'device', radioDev.getName());
+-				uci.set('wireless', section_id, 'mode', (bss.mode == 'Ad-Hoc') ? 'adhoc' : 'sta');
++				uci.set('wireless', section_id, 'mode', mesh ? 'mesh' : (bss.mode == 'Ad-Hoc') ? 'adhoc' : 'sta');
+ 				uci.set('wireless', section_id, 'network', nameval);
+ 
+-				if (bss.ssid != null) {
++				if (mesh) {
++					uci.set('wireless', section_id, 'mesh_id', bss.ssid || ssidval);
++					uci.set('wireless', section_id, 'mesh_fwding', '1');
++				}
++				else if (bss.ssid != null) {
+ 					uci.set('wireless', section_id, 'ssid', bss.ssid);
+ 
+ 					if (bssidval == '1')
+@@ -2461,7 +2470,7 @@
+ 					uci.set('wireless', section_id, 'bssid', bss.bssid);
+ 				}
+ 
+-				if (ssidval != null)
++				if (!mesh && ssidval != null)
+ 					uci.set('wireless', section_id, 'ssid', ssidval);
+ 
+ 				if (is_sae) {
+@@ -2491,6 +2500,9 @@
+ 					uci.set('wireless', section_id, 'encryption', 'none');
+ 				}
+ 
++				if (mesh)
++					return;
++
+ 				return network.addNetwork(nameval, { proto: 'dhcp' }).then(function(net) {
+ 					firewall.deleteNetwork(net.getName());
+ 
+@@ -2515,10 +2527,16 @@
+ 				poll.remove(this.pollFn);
+ 			const m2 = new form.Map('wireless');
+ 			const s2 = m2.section(form.NamedSection, '_new_');
++			const mesh = bss.mode == 'Mesh Point';
+ 			const enc = L.isObject(bss.encryption) ? bss.encryption : null;
+ 			const is_wep = (enc && Array.isArray(enc.wep));
+ 			const is_psk = (enc && Array.isArray(enc.wpa) && L.toArray(enc.authentication).some(a => a == 'psk'  || a == 'sae'));
+ 			let replace, passphrase, name, bssid, zone;
++
++			if (mesh && (enc?.enabled == null || (enc.enabled && (!is_psk || !L.toArray(enc.authentication).includes('sae'))))) {
++				ui.addNotification(null, E('p', '无法识别此 Mesh 节点的加密方式，请手动配置。'));
++				return;
++			}
+ 
+ 			function nameUsed(name) {
+ 				const s = uci.get('network', name);
+@@ -2536,8 +2554,8 @@
+ 				]).then(this.renderContents.bind(this));
+ 			};
+ 
+-			if (bss.ssid == null) {
+-				name = s2.option(form.Value, 'ssid', _('Network SSID'), _('The correct SSID must be manually specified when joining a hidden wireless network'));
++			if (bss.ssid == null || (mesh && !bss.ssid)) {
++				name = s2.option(form.Value, 'ssid', mesh ? _('Mesh Id') : _('Network SSID'), mesh ? null : _('The correct SSID must be manually specified when joining a hidden wireless network'));
+ 				name.rmempty = false;
+ 			}
+ 
+@@ -2547,21 +2565,29 @@
+ 				replace.readonly = true;
+ 			}
+ 
+-			name = s2.option(form.Value, 'name', _('Name of the new network'),
+-				_('Name for OpenWrt network configuration. (No relation to wireless network name/SSID)') + '<br />' +
+-				_('The allowed characters are: <code>A-Z</code>, <code>a-z</code>, <code>0-9</code> and <code>_</code>'));
+-			name.datatype = 'uciname';
+-			name.default = 'wwan';
+-			name.rmempty = false;
+-			name.validate = function(section_id, value) {
+-				if (nameUsed(value))
+-					return _('The network name is already used');
+-
+-				return true;
+-			};
+-
+-			for (let i = 2; nameUsed(name.default); i++)
+-				name.default = 'wwan%d'.format(i);
++			if (mesh) {
++				name = s2.option(widgets.NetworkSelect, 'name', _('Network'));
++				name.novirtual = true;
++				name.nocreate = true;
++				name.rmempty = true;
++			}
++			else {
++				name = s2.option(form.Value, 'name', _('Name of the new network'),
++					_('Name for OpenWrt network configuration. (No relation to wireless network name/SSID)') + '<br />' +
++					_('The allowed characters are: <code>A-Z</code>, <code>a-z</code>, <code>0-9</code> and <code>_</code>'));
++				name.datatype = 'uciname';
++				name.default = 'wwan';
++				name.rmempty = false;
++				name.validate = function(section_id, value) {
++					if (nameUsed(value))
++						return _('The network name is already used');
++
++					return true;
++				};
++
++				for (let i = 2; nameUsed(name.default); i++)
++					name.default = 'wwan%d'.format(i);
++			}
+ 
+ 			if (is_wep || is_psk) {
+ 				passphrase = s2.option(form.Value, 'password', is_wep ? _('WEP passphrase') : _('WPA passphrase'), _('Specify the secret encryption key here.'));
+@@ -2570,13 +2596,15 @@
+ 				passphrase.rmempty = false;
+ 			}
+ 
+-			if (bss.ssid != null) {
++			if (!mesh && bss.ssid != null) {
+ 				bssid = s2.option(form.Flag, 'bssid', _('Lock to BSSID'), _('Instead of joining any network with a matching SSID, only connect to the BSSID <code>%h</code>.').format(bss.bssid));
+ 				bssid.default = '0';
+ 			}
+ 
+-			zone = s2.option(widgets.ZoneSelect, 'zone', _('Create / Assign firewall-zone'), _('Choose the firewall zone you want to assign to this interface. Select <em>unspecified</em> to remove the interface from the associated zone or fill out the <em>custom</em> field to define a new zone and attach the interface to it.'));
+-			zone.default = 'wan';
++			if (!mesh) {
++				zone = s2.option(widgets.ZoneSelect, 'zone', _('Create / Assign firewall-zone'), _('Choose the firewall zone you want to assign to this interface. Select <em>unspecified</em> to remove the interface from the associated zone or fill out the <em>custom</em> field to define a new zone and attach the interface to it.'));
++				zone.default = 'wan';
++			}
+ 
+ 			return m2.render().then(L.bind(function(nodes) {
+ 				ui.showModal(_('Joining Network: %q').replace(/%q/, '"%h"'.format(bss.ssid)), [
+@@ -2591,6 +2619,6 @@
+ 							'click': ui.createHandlerFn(this, 'handleJoinConfirm', radioDev, bss, m2)
+ 						}, _('Submit'))
+ 					])
+-				], 'cbi-modal').querySelector('[id="%s"] input[class][type]'.format((passphrase || name).cbid('_new_'))).focus();
++				], 'cbi-modal').querySelector('[id="%s"] input[class][type]'.format((passphrase || name).cbid('_new_')))?.focus();
+ 			}, this));
+ 		};

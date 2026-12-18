@@ -103,9 +103,19 @@ typedef uint16_t u16;
 #define MII_PHYSID2 3
 #define MDIO_CTRL1 0
 #define MDIO_CTRL1_LPOWER BIT(11)
+#define MII_BMSR 1
+#define BMSR_LSTATUS BIT(2)
+#define RTL822X_VND2_C22_REG(reg) (0xa400 + 2 * (reg))
+#define SPEED_10 10
+#define SPEED_100 100
+#define SPEED_1000 1000
+#define SPEED_2500 2500
+#define SPEED_UNKNOWN -1
+#define DUPLEX_UNKNOWN -1
 struct phy_driver {};
 struct phy_device {
  bool is_c45;
+ int link,speed,duplex;
  struct {struct {void *of_node;} dev;} mdio;
  struct {unsigned int device_ids[32];} c45_ids;
 };
@@ -113,6 +123,13 @@ static unsigned int revision,version,seed,accesses,fail_at,timeout_reg;
 int bus_error=-EIO;
 unsigned int ack_after=1;
 static unsigned int ack_reads;
+static int first_status,pma_speed,pma_duplex;
+static int rtl822x_c45_read_status(struct phy_device *phy) {
+ phy->link=pma_speed!=0;
+ phy->speed=pma_speed;
+ phy->duplex=pma_duplex;
+ return 0;
+}
 static bool board;
 static u16 registers[32][65536];
 unsigned int count,errors,warnings;
@@ -126,6 +143,7 @@ static int event(unsigned int kind,unsigned int mmd,unsigned int reg,unsigned in
 static int phy_read_mmd(struct phy_device *p,int mmd,u16 reg) {
  (void)p;
  unsigned int value=registers[mmd][reg];
+ if(mmd==31 && reg==0xa402 && !accesses)value=first_status;
  if(mmd==31 && reg==0xa420)value=timeout_reg==reg?0:3;
  if(mmd==1 && reg==3)value=0xc840|revision;
  if(mmd==31 && reg==0xa438 && registers[31][0xa436]==0x801e)value=version;
@@ -183,6 +201,13 @@ static void msleep(unsigned int ms) {
 }
 '''
 wrapper = r'''
+int link_status(int old_speed,int first,int current,int speed,int duplex,int fail) {
+ struct phy_device phy={.link=old_speed!=0,.speed=old_speed,.duplex=1};
+ first_status=first;registers[31][0xa402]=current;
+ pma_speed=speed;pma_duplex=duplex;accesses=count=0;fail_at=fail;
+ int ret=rtl8221b_tyfza1_read_status(&phy);
+ return ret<0?ret:phy.link?phy.speed:0;
+}
 int reset(int present,int error) {
  struct mii_bus bus={0};gpio_present=present;gpio_error=error;
  gpio_puts=gpio_delay=gpio_order=0;
@@ -210,6 +235,20 @@ with tempfile.TemporaryDirectory(prefix='rtl8221b-oem-') as directory:
     native = ctypes.CDLL(str(library))
     bus_error = ctypes.c_int.in_dll(native, 'bus_error')
     ack_after = ctypes.c_uint.in_dll(native, 'ack_after')
+    for speed in (10, 100, 1000, 2500):
+        assert native.link_status(0, 0, 0, speed, 1, 0) == 0
+        assert native.link_status(0, 4, 0, speed, 1, 0) == 0
+        assert native.link_status(0, 0, 4, speed, 1, 0) == speed
+        assert native.link_status(speed, 4, 4, speed, 1, 0) == speed
+        assert native.link_status(speed, 0, 4, speed, 1, 0) == 0
+        assert native.link_status(speed, 4, 4, 0, 1, 0) == 0
+    assert native.link_status(1000, 4, 4, 2500, 1, 0) == 0
+    assert native.link_status(0, 4, 4, 2500, 1, 0) == 2500
+    assert native.link_status(100, 4, 4, 100, 0, 0) == 0
+    for speed in (-1, 5000, 10000):
+        assert native.link_status(0, 4, 4, speed, 1, 0) == 0
+    for fail in (1, 2):
+        assert native.link_status(0, 0, 4, 1000, 1, fail) == -5
     assert native.reset(1, 0) == 0
     assert ctypes.c_uint.in_dll(native, 'gpio_puts').value == 1
     assert ctypes.c_uint.in_dll(native, 'gpio_delay').value == stock_enable() == 300
@@ -285,6 +324,7 @@ print(json.dumps({'OEM_module_sha256': hashlib.sha256(args.stock_module.read_byt
     'native_header_sha256': hashlib.sha256(header.read_bytes()).hexdigest(),
     'patch_data_sha256': hashlib.sha256(header.with_name('rtl8221b-tyfza1-patch.h').read_bytes()).hexdigest(),
     'cases': rows,
+    'copper_link_and_mode_transitions': 'passed',
     'real_poll_conditions_and_MDIO_errors': 'passed', 'board_and_model_match': 'passed',
     'GPIO14_OEM_lifetime_and_settling': 'passed',
     'OEM_missing_ACK_releases_request_and_succeeds': True,

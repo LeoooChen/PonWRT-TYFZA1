@@ -1,0 +1,10 @@
+--- a/drivers/leds/trigger/ledtrig-netdev.c
++++ b/drivers/leds/trigger/ledtrig-netdev.c
+@@ -90,6 +90,7 @@
+ 		return;
+ 	}
+ 
++	led_stop_software_blink(led_cdev);
+ 	current_brightness = led_cdev->brightness;
+ 	if (current_brightness)
+ 		led_cdev->blink_brightness = current_brightness;

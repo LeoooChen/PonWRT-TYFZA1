@@ -83,7 +83,6 @@ struct rtl_xram {
 	void __iomem *ni;
 	void __iomem *xram;
 	struct phy *sgmii;
-	unsigned int sgmii_speed;
 	struct tyfza1_led phy_led;
 	bool phy_led_registered;
 	bool native_groups_created;
@@ -291,7 +290,7 @@ static void rtl_adjust_link(struct net_device *dev)
 		rtl_update(lan->shared, PORT_GLB + lan->port * PORT_STRIDE,
 			   BIT(0) | BIT(1), (phy->speed == SPEED_10 ? BIT(0) : 0) |
 			   (phy->duplex == DUPLEX_HALF ? BIT(1) : 0));
-		if (lan->port == 4 && lan->shared->sgmii_speed != phy->speed) {
+		if (lan->port == 4) {
 			int ret = phy_set_speed(lan->shared->sgmii, phy->speed);
 
 			if (ret) {
@@ -299,7 +298,6 @@ static void rtl_adjust_link(struct net_device *dev)
 				phy_error(phy);
 				return;
 			}
-			lan->shared->sgmii_speed = phy->speed;
 		}
 		if (lan->shared->qm_rx) {
 			struct rtl_xram *priv = lan->shared;
