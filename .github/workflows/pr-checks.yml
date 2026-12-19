@@ -26,6 +26,7 @@ jobs:
           python3 scripts/test_fe_lan_lifecycle.py
           python3 scripts/test_fe_interface_capacity.py
           python3 scripts/test_fe_flow_release.py
+          python3 scripts/test_fe_destination_lease.py
           python3 scripts/test_fe_flow_stats.py
           python3 scripts/test_itu_pppoe_datapath.py
           python3 scripts/test_sta_client_lifecycle.py

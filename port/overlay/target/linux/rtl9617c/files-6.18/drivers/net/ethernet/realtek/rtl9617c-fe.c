@@ -87,7 +87,7 @@ struct rtl_fe_flow {
  struct {u16 tci,protocol;} bridge_tag[2];
  u16 bridge_vid;
  u16 bridge_ppp_protocol;
- unsigned int destination_saved[4];
+ unsigned int destination_changed; /* 仅记录本租约置过的标志，避免释放时覆盖后来更新的整条FDB。 */
  u16 crc16;
  unsigned char ethernet_bytes;
  bool destination_created;
@@ -541,6 +541,7 @@ static int fe_destination_get(struct rtl_fe *fe,struct rtl_fe_flow *flow,const u
  struct rtl_dq_io io=fe_io(fe);
  struct rtl_fe_flow *other;
  unsigned int words[4],result;
+ const unsigned int managed=BIT(19)|BIT(20)|BIT(21); /* SDK：static、DA permit、SA permit；bit9另为有效位。 */
  int ret;
 
  ether_addr_copy(flow->destination,address);
@@ -548,7 +549,7 @@ static int fe_destination_get(struct rtl_fe *fe,struct rtl_fe_flow *flow,const u
   if(other!=flow && other->destination_owned && ether_addr_equal(other->destination,address)) {
    if(!other->installed || other->deleting)return -EBUSY;
    flow->destination_index=other->destination_index;
-   memcpy(flow->destination_saved,other->destination_saved,sizeof(flow->destination_saved));
+   flow->destination_changed=other->destination_changed; /* 同键共享相同撤销责任，最后一个引用才改硬件。 */
    flow->destination_created=other->destination_created;
    flow->destination_owned=true;
    return 0;
@@ -558,12 +559,15 @@ static int fe_destination_get(struct rtl_fe *fe,struct rtl_fe_flow *flow,const u
  if(ret)return ret;
  if((result&15)!=RTL_FE_FDB_HIT && (result&15)!=RTL_FE_FDB_MISS)return -EIO;
  flow->destination_created=(result&15)==RTL_FE_FDB_MISS;
- if(!flow->destination_created)memcpy(flow->destination_saved,words,sizeof(words));
- /* APPEND updates an existing key in place. Pin its MAC/permissions until
-  * the last Linux flow releases it, then restore its original contents. */
  if(flow->destination_created)rtl_fe_fdb_key(words,address);
- else words[0]|=BIT(9)|BIT(19)|BIT(20)|BIT(21);
+ else {
+  if(!(words[0]&BIT(9)))return -EAGAIN; /* 命中但无效的外部条目不应被本驱动重新激活。 */
+  flow->destination_index=(result>>4)&0x1fff; /* 写入前保存槽号，超时回滚时也能辨认替代条目。 */
+  flow->destination_changed=(~words[0])&managed; /* 只拥有自己从0置1的位，不撤销外部原有权限。 */
+  words[0]|=managed; /* 固定已有动态条目，保留端口、学习VID及其它元数据。 */
+ }
  flow->destination_owned=true;
+ if(!flow->destination_created && !flow->destination_changed)return 0; /* 完整静态条目只读借用，无需写回。 */
  ret=rtl_fe_fdb_command(&io,0x45,words,&result);
  if(ret==-EBUSY || (!ret && (result&15)==RTL_FE_FDB_FULL))flow->destination_owned=false;
  if(ret)return ret;
@@ -585,7 +589,7 @@ static int fe_destination_put(struct rtl_fe *fe,struct rtl_fe_flow *flow)
 {
  struct rtl_dq_io io=fe_io(fe);
  struct rtl_fe_flow *other;
- unsigned int words[4],result;
+ unsigned int words[4],result,age;
  int ret;
 
  list_for_each_entry(other,&fe->flows,list)
@@ -596,7 +600,19 @@ static int fe_destination_put(struct rtl_fe *fe,struct rtl_fe_flow *flow)
   if(ret)return ret;
   return (result&15)==RTL_FE_FDB_HIT || (result&15)==RTL_FE_FDB_MISS?0:-EIO;
  }
- memcpy(words,flow->destination_saved,sizeof(words));
+ if(!flow->destination_changed)return 0; /* 未改过的外部条目，释放时不应产生写操作。 */
+ rtl_fe_fdb_key(words,flow->destination);
+ ret=rtl_fe_fdb_command(&io,4,words,&result); /* 重新读取当前状态，不用获取时的旧快照覆盖新信息。 */
+ if(ret)return ret; /* 保留外层owner，后续清理重试仍重新读取，不能丢失撤销责任。 */
+ if((result&15)==RTL_FE_FDB_MISS)return 0; /* 原条目已被外部删除，不得重新创建。 */
+ if((result&15)!=RTL_FE_FDB_HIT)return -EIO; /* 查询异常不能冒充条目已消失而放弃清理。 */
+ if(((result>>4)&0x1fff)!=flow->destination_index || !(words[0]&BIT(9)))
+  return 0; /* 同键换槽或已失效，视为外部替代条目，不再改动。 */
+ words[0]&=~flow->destination_changed; /* 只撤销自己置过的位，保留当前端口、学习VID和其它标志。 */
+ if(!(words[0]&BIT(19)) && !(words[0]&(255U<<11))) {
+  age=(fe_read(fe,0x1c00)>>3)&255; /* SDK L2E_CTRL的aging_start_val，不能让动态条目以age0恢复。 */
+  words[0]|=(age?age:255U)<<11; /* 没有配置起始年龄时使用SDK默认255，避免立即老化失效。 */
+ }
  ret=rtl_fe_fdb_command(&io,0x45,words,&result);
  if(ret)return ret;
  return (result&15)==RTL_FE_FDB_HIT || (result&15)==RTL_FE_FDB_HIT_OVER_LIMIT?0:-EIO;

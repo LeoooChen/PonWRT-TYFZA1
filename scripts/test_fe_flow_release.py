@@ -140,7 +140,8 @@ static void check_fdb(bool existing,unsigned int stage,unsigned int status,bool 
  struct rtl_fe fe={.fdb_present=existing,.fdb_fail_at=stage,.fdb_status=status,.fdb_applied=applied};
  const u8 addr[6]={2,3,4,5,6,7};
  unsigned int saved[4];
- rtl_fe_fdb_key(saved,addr);saved[0]&=~(BIT(9)|BIT(19)|BIT(20)|BIT(21));
+ /* 借用真实有效的动态条目；无效记录应被拒绝，不能用它检验写入后的超时回滚。 */
+ rtl_fe_fdb_key(saved,addr);saved[0]&=~(BIT(19)|BIT(20)|BIT(21));
  memcpy(fe.fdb,saved,sizeof(saved));
  init_list(&fe.flows);init_list(&fe.retries);
  fe.memory=calloc(1,RTL_FE_MEMORY_BYTES);assert(fe.memory);
@@ -170,7 +171,8 @@ static void check_fdb(bool existing,unsigned int stage,unsigned int status,bool 
  list_add_tail(&shared.list,&fe.flows);
  assert(!fe_destination_put(&fe,&peer) && fe.fdb_calls==calls);
  list_del(&peer.list);
- assert(!fe_destination_put(&fe,&shared) && fe.fdb_calls==calls+1);
+ /* 外部条目最后释放先查询当前内容再写回，自建条目仍只需一次删除。 */
+ assert(!fe_destination_put(&fe,&shared) && fe.fdb_calls==calls+(existing?2:1));
  assert(fe.fdb_present==existing && (!existing || !memcmp(fe.fdb,saved,sizeof(saved))));
  free(fe.memory);
 }
