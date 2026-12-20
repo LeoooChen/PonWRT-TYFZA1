@@ -33,7 +33,7 @@ enum {RTL_PON_EPON_1G, RTL_PON_EPON_D10G, RTL_PON_EPON_BI10G, RTL_PON_GPON, RTL_
 struct rtl9617c_pon {
  int lock, control_lock, mode, cleanup_error, cleanup_calls, carrier_updates;
  int epon_tx_action, epon_tx_error, pdc_error;
- bool fe_enabled, traffic_enabled, pdc_configured, puc_configured;
+ bool fe_enabled, traffic_enabled, pdc_configured, puc_configured, xgpon_omcc_pending;
  void *mac,*control,*epon_control; int *tx_disable;
  void *dev, *top_irq, *optical_irq;
  int mpcp_irq, gpon_stops, xgpon_stops, mpcp_stops, work_stops, errors, removed;

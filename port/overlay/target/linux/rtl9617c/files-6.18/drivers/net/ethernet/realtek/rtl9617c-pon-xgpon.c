@@ -21,6 +21,24 @@ static void rtl_xgpon_write(void *context, unsigned int reg, unsigned int value)
 	writel(value, ((struct rtl9617c_pon *)context)->mac + reg);
 }
 
+static int rtl_xgpon_assign_omcc(struct rtl9617c_pon *pon,
+	const struct rtl_dq_io *io, unsigned int onu_id)
+{
+	unsigned int index;
+	int ret;
+
+	for (index = 1; index < 8; index++) {
+		ret = rtl_xgpon_upstream_gem_set(io, index, onu_id, true, false, false);
+		if (ret)
+			return ret;
+		rtl_xgpon_downstream_gem_set(io, index, onu_id, true, false);
+	}
+	pon->xgpon_omcc_id = onu_id;
+	pon->xgpon_omcc_ready = true;
+	pon->xgpon_omcc_pending = false;
+	return 0;
+}
+
 static int rtl_xgpon_indirect(void *context, unsigned int reg, unsigned int value)
 {
 	struct rtl9617c_pon *pon = context;
@@ -132,6 +150,7 @@ void rtl_pon_xgpon_stop_locked(struct rtl9617c_pon *pon)
 		}
 		rtl_pon_itu_paths_invalidate(pon, pon->mode);
 		pon->xgpon_enabled = false;
+		pon->xgpon_omcc_pending = false;
 		pon->itu_line_epoch++;
 		pon->xgpon_aes = (struct rtl_xgpon_omcc_aes){};
 		pon->xgpon_omcc_ready = false;
@@ -189,6 +208,7 @@ int rtl_pon_xgpon_activation_locked(struct rtl9617c_pon *pon, bool enable)
 	}
 	pon->xgpon_enabled = true;
 	pon->xgpon_omcc_ready = false;
+	pon->xgpon_omcc_pending = false;
 	pon->xgpon_aes = (struct rtl_xgpon_omcc_aes){};
 	pon->xgpon_activation_error = 0;
 	pon->xgpon_health_state = ~0U;
@@ -266,6 +286,7 @@ static int rtl_xgpon_mac_snapshot_locked(struct rtl9617c_pon *pon, const struct 
 	if (!saved)
 		return -ENOMEM;
 	pon->xgpon_enabled = false;
+	pon->xgpon_omcc_pending = false;
 	rtl_pon_dying_gasp_stop(pon);
 	pon->itu_line_epoch++;
 	pon->xgpon_aes = (struct rtl_xgpon_omcc_aes){};
@@ -501,6 +522,19 @@ void rtl_pon_xgpon_health(struct work_struct *work)
 	if (pon->xgpon_restart_pending)
 		goto restart_mac;
 	state = readl(pon->mac + 0x4d30) & 7;
+	if (pon->xgpon_omcc_pending) {
+		ret = rtl_xgpon_assign_omcc(pon, &io, pon->xgpon_omcc_id);
+		if (ret)
+			pon->xgpon_activation_error = ret;
+		else {
+			pon->xgpon_activation_error = 0;
+			if (state == 3 && pon->xgpon_key_ready) {
+				netif_carrier_on(pon->omci_device);
+				rtl_pon_dying_gasp_prepare(pon);
+			}
+			rtl_pon_itu_carrier(pon);
+		}
+	}
 	if (pon->xgpon_restore_pending) {
 		if (state < 3) {
 			pon->xgpon_restore_at = 0;
@@ -623,6 +657,7 @@ void rtl_pon_xgpon_irq(struct rtl9617c_pon *pon)
 		rtl_pon_dying_gasp_stop(pon);
 		pon->itu_line_epoch++;
 		pon->xgpon_omcc_ready = false;
+		pon->xgpon_omcc_pending = false;
 		pon->xgpon_aes = (struct rtl_xgpon_omcc_aes){};
 		if (pon->itu_paths_ready)
 			rtl_pon_itu_paths_invalidate(pon, pon->mode);
@@ -644,6 +679,7 @@ void rtl_pon_xgpon_irq(struct rtl9617c_pon *pon)
 		rtl_xgpon_ploam_receive(&io, order[i], packets[i]);
 	for (i = 0; i < count; i++) {
 		const u8 *packet = packets[i];
+		ret = 0;
 
 		if (status[order[i]] & BIT(15)) {
 			pon->ploam_mic_errors++;
@@ -654,20 +690,14 @@ void rtl_pon_xgpon_irq(struct rtl9617c_pon *pon)
 		if (packet[2] == 1)
 			ret = rtl_pon_xgpon_omci_key(pon, packet + 25);
 		if (packet[2] == 3 && !memcmp(packet + 6, pon->xgpon_serial, 8)) {
-			unsigned int index, onu_id = get_unaligned_be16(packet + 4);
+			unsigned int onu_id = get_unaligned_be16(packet + 4);
 
 			pon->xgpon_aes = (struct rtl_xgpon_omcc_aes){};
 			pon->xgpon_omcc_ready = false;
+			pon->xgpon_omcc_id = onu_id;
+			pon->xgpon_omcc_pending = true;
 			/* Stock assigns unencrypted OMCC XGEMs1..7 to the actual ONU-ID. */
-			for (index = 1; index < 8; index++) {
-				ret = rtl_xgpon_upstream_gem_set(&io, index, onu_id, true, false, false);
-				if (ret) break;
-				rtl_xgpon_downstream_gem_set(&io, index, onu_id, true, false);
-			}
-			if (!ret) {
-				pon->xgpon_omcc_id = onu_id;
-				pon->xgpon_omcc_ready = true;
-			}
+			ret = rtl_xgpon_assign_omcc(pon, &io, onu_id);
 		}
 		if (ret)
 			pon->xgpon_activation_error = ret;

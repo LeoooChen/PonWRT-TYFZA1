@@ -48,7 +48,7 @@ with tempfile.TemporaryDirectory(prefix='wireless-country-') as directory:
     assert data['network'] == {'keep': True}
     for phy, band, width in [('phy0', '5G', 160), ('phy1', '2G', 20)]:
         data['wlan'][phy] = {'path': 'platform/' + phy, 'info': {'bands': {
-            band: {'ht': True, 'he': band == '5G', 'max_width': width,
+            band: {'ht': True, 'he': True, 'max_width': width,
                    'default_channel': 36 if band == '5G' else 1}}}}
         sysfs = work / 'sys/class/ieee80211' / phy
         sysfs.mkdir(parents=True)
@@ -68,6 +68,11 @@ with tempfile.TemporaryDirectory(prefix='wireless-country-') as directory:
     generated = subprocess.check_output(detect, text=True)
     (config / 'wireless').touch()
     subprocess.run(cli + ['batch'], input=generated, text=True, check=True)
+    migration = work / 'migrate.sh'
+    migration.write_text((base / 'etc/uci-defaults/92-tyfza1-wireless-country').read_text()
+                         .replace('/lib/functions.sh', str(functions))
+                         .replace('/etc/config/wireless', str(config / 'wireless')))
+    subprocess.run(shell + [str(migration)], env=env, check=True)
     for radio, band, ssid in [('radio0', '5g', 'TYFZA1-5G'), ('radio1', '2g', 'TYFZA1-2.4G')]:
         assert get(radio + '.country') == 'CN'
         assert get(radio + '.band') == band
@@ -77,19 +82,18 @@ with tempfile.TemporaryDirectory(prefix='wireless-country-') as directory:
     assert get('radio0.htmode') == 'HE80' and get('radio0.channel') == '36'
     assert get('radio1.htmode') == 'HT20' and get('radio1.channel') == '1'
 
-    migration = work / 'migrate.sh'
-    migration.write_text((base / 'etc/uci-defaults/92-tyfza1-wireless-country').read_text()
-                         .replace('/lib/functions.sh', str(functions))
-                         .replace('/etc/config/wireless', str(config / 'wireless')))
     subprocess.run(cli + ['batch'], input="""
 delete wireless.radio0.country
 set wireless.radio0.htmode=HE160
 set wireless.radio0.channel=44
 set wireless.radio1.country=DE
+set wireless.radio1.htmode=HE20
+set wireless.radio1.channel=6
 set wireless.default_radio0.ssid=Private-AP
 set wireless.default_radio0.encryption=psk2
 set wireless.default_radio0.key=test-only-passphrase
 set wireless.default_radio0.disabled=1
+set wireless.default_radio1.key=custom-2g-passphrase
 set wireless.radio2=wifi-device
 set wireless.radio2.country=00
 set wireless.radio3=wifi-device
@@ -101,6 +105,7 @@ commit wireless
     assert get('radio3.country') == 'CN'
     assert get('radio1.country') == 'DE' and get('radio2.country') == '00'
     assert get('radio0.htmode') == 'HE160' and get('radio0.channel') == '44'
+    assert get('radio1.htmode') == 'HE20' and get('radio1.channel') == '6'
     assert get('default_radio0.ssid') == 'Private-AP'
     assert get('default_radio0.key') == 'test-only-passphrase'
     assert get('default_radio0.encryption') == 'psk2' and get('default_radio0.disabled') == '1'
@@ -140,4 +145,4 @@ for (let row in [[36, 'HE160', 'HE160', 50], [52, 'HE80', 'HE80', 58],
 print('AP country and HT/VHT/HE widths passed\n');
 '''
     subprocess.run([str(tree / 'staging_dir/hostpkg/bin/ucode'), '-e', probe], check=True)
-print('Wireless country: native board/UCI generation defaults to CN; migration preserves explicit countries and AP settings')
+print('Wireless country: native board/UCI generation defaults to CN; factory 2.4 GHz HE20 migrates to HT20 while explicit settings remain unchanged')

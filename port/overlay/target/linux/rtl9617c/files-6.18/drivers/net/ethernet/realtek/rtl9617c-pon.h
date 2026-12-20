@@ -165,6 +165,7 @@ struct rtl9617c_pon {
 	u32 xgpon_pending_status;
 	bool xgpon_pending_valid;
 	bool xgpon_enabled, xgpon_omcc_ready, xgpon_key_ready;
+	bool xgpon_omcc_pending;
 	u8 xgpon_last_state, xgpon_tag[8];
 	u16 xgpon_omcc_id;
 	u32 xgpon_last_irq;

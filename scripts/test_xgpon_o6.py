@@ -59,7 +59,7 @@ struct rtl9617c_pon {
  struct rtl_xgtc_puc_saved xgpon_puc_saved;
  bool xgpon_restore_pending;unsigned long xgpon_restore_at;
  unsigned int xgpon_health_state;unsigned long xgpon_health_at;
- bool xgpon_enabled,xgpon_omcc_ready,xgpon_key_ready,omci_master_key_valid,itu_paths_ready,xgpon_recover,fe_enabled;
+ bool xgpon_enabled,xgpon_omcc_ready,xgpon_omcc_pending,xgpon_key_ready,omci_master_key_valid,itu_paths_ready,xgpon_recover,fe_enabled;
  u32 xgpon_last_irq,xgpon_last_transitions;u64 xgpon_irq_count,xgpon_deactivations,ploam_mic_errors,ploam_rx,itu_line_epoch;
  unsigned int xgpon_key_valid,xgpon_key_state,xgpon_last_state,xgpon_omcc_id;
  u8 xgpon_serial[8];struct net_device *omci_device;struct work_struct xgpon_recovery_work,xgpon_health_work;
@@ -229,11 +229,26 @@ int main(void){
   regs[0x4d28/4]=regs[0x4d2c/4]=BIT(11);regs[0x4d30/4]=2;rtl_pon_xgpon_irq(&pon);
   assert(!pon.xgpon_aes.error && !pon.xgpon_omcc_ready && !omci.carrier);
  }
+ for(int mode=RTL_PON_XGPON;mode<=RTL_PON_XGSPON;mode++){
+  u32 regs[0xc000/4]={},sds=BIT(4);struct net_device omci={};u8 packet[48]={};
+  struct rtl9617c_pon pon={.lock=1,.mode=mode,.mac=(void*)regs,.serdes_init=&sds,
+   .omci_device=&omci,.xgpon_enabled=true,.xgpon_key_ready=true,
+   .xgpon_serial={'T','E','S','T',1,2,3,4}};
+  mmio=regs;memset(upstream,0,sizeof(upstream));packet[2]=3;packet[5]=17;
+  memcpy(packet+6,pon.xgpon_serial,8);
+  for(unsigned int i=0;i<48;i+=4)
+   regs[(0x4b80+i)/4]=(u32)packet[i]<<24|(u32)packet[i+1]<<16|(u32)packet[i+2]<<8|packet[i+3];
+  regs[0x4b28/4]=BIT(31);regs[0x4d30/4]=2;
+  fail_command=0xc0000003U;rtl_pon_xgpon_irq(&pon);
+  assert(pon.xgpon_omcc_pending && !pon.xgpon_omcc_ready && pon.xgpon_activation_error==-ETIMEDOUT);
+  fail_command=0;fail_usgem=false;regs[0x4d30/4]=3;pon.lock=0;rtl_pon_xgpon_health(&pon.xgpon_health_work);
+  assert(!pon.xgpon_omcc_pending && pon.xgpon_omcc_ready && !pon.xgpon_activation_error && omci.carrier);
+ }
  puts("Actual XGTC IRQ: O6/session/laser handling, enabled DSFP OMCC AES handoff, preserved business GEMs and failed table-update carrier removal passed");
 }
 '''
 with tempfile.TemporaryDirectory(prefix='xgtc-o6-',dir=root/'artifacts') as temp:
  work=Path(temp);c=work/'test.c';binary=work/'test'
- c.write_text(model+''.join(function(n) for n in ('rtl_xgpon_read','rtl_xgpon_write','rtl_xgpon_indirect','rtl_pon_xgpon_activation_locked','rtl_xgpon_update_omcc_aes','rtl_pon_xgpon_health','rtl_pon_xgpon_irq'))+cases)
+ c.write_text(model+''.join(function(n) for n in ('rtl_xgpon_read','rtl_xgpon_write','rtl_xgpon_indirect','rtl_xgpon_assign_omcc','rtl_pon_xgpon_activation_locked','rtl_xgpon_update_omcc_aes','rtl_pon_xgpon_health','rtl_pon_xgpon_irq'))+cases)
  subprocess.run(['cc','-O1','-g','-Wall','-Wextra','-Werror','-Wno-sign-compare','-fsanitize=address,undefined','-fno-sanitize-recover=all','-I',str(drivers),str(c),'-o',str(binary)],check=True)
  subprocess.run([str(binary)],check=True)
