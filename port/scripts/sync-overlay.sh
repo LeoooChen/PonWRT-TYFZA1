@@ -21,6 +21,8 @@ mkdir -p "$TREE/package/tyfza1-storage"
 rsync -a --delete "$PORT/packages/tyfza1-storage/" "$TREE/package/tyfza1-storage/"
 cp "$PORT/host-patches/211-dnsmasq-ubus-lifetime.patch" \
     "$TREE/package/network/services/dnsmasq/patches/211-dnsmasq-ubus-lifetime.patch"
+mkdir -p "$TREE/package/tyfza1-fttr"
+rsync -a --delete "$PORT/packages/tyfza1-fttr/" "$TREE/package/tyfza1-fttr/"
 # hostapd patches apply to its unpacked source, not the OpenWrt tree root.
 cp "$PORT/host-patches/471-hostapd-acs-no-survey.patch" \
     "$TREE/package/network/services/hostapd/patches/471-hostapd-acs-no-survey.patch"
@@ -73,4 +75,19 @@ while IFS= read -r setting; do
             ;;
     esac
 done < "$PORT/configs/tyfza1-compat.config"
+if [ "${TYFZA1_FTTR:-0}" = 1 ]; then
+    KERNEL_CONFIG="$TREE/target/linux/rtl9617c/config-6.18"
+    while IFS= read -r setting; do
+        case "$setting" in
+            CONFIG_*=*)
+                option=${setting%%=*}
+                sed -i "/^$option=/d; /^# $option is not set$/d" "$TREE/.config" "$KERNEL_CONFIG"
+                ;;
+        esac
+    done < "$PORT/configs/tyfza1-fttr.config"
+    cat "$PORT/configs/tyfza1-fttr.config" >> "$KERNEL_CONFIG"
+    sed -i '/^CONFIG_TARGET_rtl9617c_generic_DEVICE_/d; /^# CONFIG_TARGET_rtl9617c_generic_DEVICE_.* is not set$/d' "$TREE/.config"
+    printf 'CONFIG_TARGET_rtl9617c_generic_DEVICE_tianyi_tyfza1_fttr=y\n' >> "$TREE/.config"
+    cat "$PORT/configs/tyfza1-fttr-packages.config" >> "$TREE/.config"
+fi
 echo "Applied RTL9617C overlay to $TREE at $PIN"

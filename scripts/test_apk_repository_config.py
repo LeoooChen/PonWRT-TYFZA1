@@ -13,12 +13,14 @@ with tempfile.TemporaryDirectory(prefix='tyfza1-apk-config-') as directory:
     port, tree = work / 'port', work / 'openwrt'
     for path in ('scripts', 'configs', 'tools', 'host-patches', 'overlay/target/linux/rtl9617c',
                  'packages/luci-app-tyfza1-pon', 'packages/tyfza1-pon-control',
-                 'packages/tyfza1-storage'):
+                 'packages/tyfza1-storage', 'packages/tyfza1-fttr'):
         (port / path).mkdir(parents=True, exist_ok=True)
     (tree / 'package/network/services/hostapd/patches').mkdir(parents=True)
     (work / 'VERSION').write_text('0.7.0-alpha\n')
     (port / 'configs/tyfza1-boot.config').write_text('CONFIG_PACKAGE_keep=y\n')
     shutil.copyfile(root / 'port/configs/tyfza1-compat.config', port / 'configs/tyfza1-compat.config')
+    shutil.copyfile(root / 'port/configs/tyfza1-fttr.config', port / 'configs/tyfza1-fttr.config')
+    shutil.copyfile(root / 'port/configs/tyfza1-fttr-packages.config', port / 'configs/tyfza1-fttr-packages.config')
     required = [line for line in (port / 'configs/tyfza1-compat.config').read_text().splitlines()
                 if line.startswith('CONFIG_PACKAGE_')]
     for patch in (root / 'port/host-patches').glob('*.patch'):
@@ -73,6 +75,13 @@ with tempfile.TemporaryDirectory(prefix='tyfza1-apk-config-') as directory:
     assert 'CONFIG_PACKAGE_custom=y' in config.read_text()
     assert 'CONFIG_VERSION_REPO="https://downloads.openwrt.org/snapshots"' in config.read_text()
     assert 'https://stale.example' in custom.read_text()
+
+    subprocess.run(['sh', str(sync), str(tree)], env={**env, 'TYFZA1_FTTR': '1'},
+                   check=True, capture_output=True)
+    fttr_config = config.read_text()
+    assert 'CONFIG_TARGET_rtl9617c_generic_DEVICE_tianyi_tyfza1_fttr=y' in fttr_config
+    assert 'CONFIG_RTL9617C_FTTR=m' in fttr_config
+    assert 'CONFIG_PACKAGE_tyfza1-fttr=y' in fttr_config
 
     # Execute the production make macro; release/custom URLs cannot add a feed.
     feeds = work / 'distfeeds.list'

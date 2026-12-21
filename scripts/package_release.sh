@@ -8,8 +8,9 @@ OUT=${2:?Usage: package_release.sh openwrt-tree output-directory}
 mkdir -p "$OUT"
 OUT=$(realpath "$OUT")
 BIN=$TREE/bin/targets/rtl9617c/generic
+DEVICE=${TYFZA1_DEVICE:-tianyi_tyfza1}
 PREFIX=$(make --no-print-directory -s -C "$TREE/target/linux/rtl9617c/image" \
-    TOPDIR="$TREE" val.IMG_PREFIX)-tianyi_tyfza1
+    TOPDIR="$TREE" KERNEL_PATCHVER=6.18 DEVICE="$DEVICE" val.IMG_PREFIX)-$DEVICE
 cp "$BIN/$PREFIX-kernel.itb" "$OUT/kernel.itb"
 cp "$BIN/$PREFIX-squashfs-rootfs.squashfs" "$OUT/rootfs.squashfs"
 cp "$BIN/$PREFIX-squashfs-sysupgrade.bin" "$OUT/sysupgrade.bin"

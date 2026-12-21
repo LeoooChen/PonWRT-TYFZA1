@@ -29,3 +29,27 @@ define KernelPackage/tyfza1-usb-led
 endef
 
 $(eval $(call KernelPackage,tyfza1-usb-led))
+
+define KernelPackage/tyfza1-fttr
+  SUBMENU:=Network Devices
+  TITLE:=TYFZA1 native MiniOLT and optical control
+  DEPENDS:=@TARGET_rtl9617c +kmod-i2c-core
+  KCONFIG:=CONFIG_RTL9617C_FTTR
+  FILES:= \
+	$(LINUX_DIR)/drivers/net/ethernet/realtek/rtl9617c-fttr.ko \
+	$(LINUX_DIR)/drivers/net/ethernet/realtek/rtl9617c-fttr-bosa.ko
+  AUTOLOAD:=$(call AutoProbe,rtl9617c-fttr rtl9617c-fttr-bosa)
+endef
+
+$(eval $(call KernelPackage,tyfza1-fttr))
+
+define KernelPackage/tyfza1-fttr-fpga
+  SUBMENU:=Network Devices
+  TITLE:=TYFZA1 PG2L100H downstream FPGA loader
+  DEPENDS:=@TARGET_rtl9617c
+  KCONFIG:=CONFIG_FPGA=y CONFIG_FPGA_MGR_TYFZA1_PG2L100H=m
+  FILES:=$(LINUX_DIR)/drivers/fpga/tyfza1-pg2l100h.ko
+  AUTOLOAD:=$(call AutoProbe,tyfza1-pg2l100h)
+endef
+
+$(eval $(call KernelPackage,tyfza1-fttr-fpga))

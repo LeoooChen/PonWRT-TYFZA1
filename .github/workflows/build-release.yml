@@ -17,6 +17,11 @@ on:
         type: boolean
         required: false
         default: false
+      fttr:
+        description: Build the separate TYFZA1 FTTR image target
+        type: boolean
+        required: false
+        default: false
 
 permissions:
   contents: write
@@ -33,6 +38,8 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       RELEASE_TAG: ${{ inputs.release_tag || github.ref_name }}
       REPLACE_RELEASE: ${{ inputs.replace_release && 'true' || 'false' }}
+      TYFZA1_FTTR: ${{ inputs.fttr && '1' || '0' }}
+      TYFZA1_DEVICE: ${{ inputs.fttr && 'tianyi_tyfza1_fttr' || 'tianyi_tyfza1' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
